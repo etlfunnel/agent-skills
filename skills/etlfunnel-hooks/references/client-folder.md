@@ -1,6 +1,6 @@
 # Coming from the legacy `client/` folder
 
-In a legacy job the user's code lives in a generated `client/` folder next to a `collection.json` and a `job.json`. dfshell has no folder: everything the folder holds is sent inside a `run` request. This page maps each legacy artifact to its place in the request, so code written for one is moved to the other mechanically. It assumes you have read [hooks.md](hooks.md) (what each hook does), [connectors.md](connectors.md) (the read and write hooks) and [models.md](models.md) (every type).
+In a legacy job the user's code lives in a generated `client/` folder next to a `collection.json` and a `job.json`. A `run` request has no folder: everything the folder holds is sent inside the request itself. This page maps each legacy artifact to its place in the request, so code written for one is moved to the other mechanically. It assumes you have read [hooks.md](hooks.md) (what each hook does), [connectors.md](connectors.md) (the read and write hooks) and [models.md](models.md) (every type).
 
 ## The legacy layout
 

@@ -98,11 +98,11 @@ func GenerateQuery(p *models.PostgresSourceQuery) (*models.PostgresSourceQueryOp
 
 The rows keep the shapes documented in each section, because the engine supplies the standard row parser when the hook does not set `ParseFn`. A hook that sets its own `ParseFn` decides the row shape itself.
 
-**Hooks and bounded reads.** dfshell does not judge a hook. A read that never ends (a Kafka or RabbitMQ hook without the flags above) runs until you cancel it or a terminate hook stops it.
+**Hooks and bounded reads.** The engine does not judge a hook. A read that never ends (a Kafka or RabbitMQ hook without the flags above) runs until you cancel it or a terminate hook stops it.
 
 ## Rules that apply to every connector
 
-- **Config fields marked required are not validated by `register` or by dfshell.** They are what the connection needs. A missing or misspelled one surfaces as a connection error from the driver when a run starts (for example a PostgreSQL config without `port` fails with `invalid port (outside range)`).
+- **Config fields marked required are not validated by `register` or at submit time.** They are what the connection needs. A missing or misspelled one surfaces as a connection error from the driver when a run starts (for example a PostgreSQL config without `port` fails with `invalid port (outside range)`).
 - **A hook that does not compile, has no entry function of the right name or signature, or panics fails its pipeline** with an `error` event whose message names the hook (`failed to load source hook`) and a `detail` giving the compile error or the signature found. The hook is Go, so a wrong field type is a compile error, not a silently ignored value.
 - **Options that miss something the read needs** fail the pipeline with `EF-E101` "source producer failed to produce records" (plus the connector's own error) and a `detail` such as `sourceQuery hook: GenerateQuery returned options without Query`. The checked fields are `Query` (the SQL types), `CQL`, `Index`, `Collection` (Qdrant), `CommandDoc`, `KeyPatterns` or `SpecificKeyList`, `Topics`, `QueueName`, and `Files` (also `Fields` for fixed-width). A hook that returns `nil` options fails the same way (`returned no options`).
 - Field names are the Go names in the table above and are case-sensitive; the lower-case names used in the sections below (`query`, `topics`, ...) are the same parameters.
@@ -344,7 +344,7 @@ Set `"capture": "wal"` on the flow. Every pipeline then takes `hooks.parse` inst
 | `streaming` | no | `true` selects protocol version 2 streaming. Default `false`. |
 | `startLSN` | no | Resume position such as `0/16B3748`. Default: the server's current position. |
 
-The source must be registered with `connectToReplica: true`; otherwise the run is refused with `SH001`. The slot, the publication and `wal_level=logical` belong to the operator; the engine creates and drops nothing. A missing slot ends the run `failure` with an `error` event whose `stage` is `source`. `wal2json` is not available through dfshell.
+The source must be registered with `connectToReplica: true`; otherwise the run is refused with `SH001`. The slot, the publication and `wal_level=logical` belong to the operator; the engine creates and drops nothing. A missing slot ends the run `failure` with an `error` event whose `stage` is `source`.
 
 ```go
 package hook
@@ -580,7 +580,7 @@ func Parse(e models.RedisRawKeySpaceEvent) (map[string]any, error) {
 }
 ```
 
-The map `Parse` returns must contain a string `key` that matches one of `keyPatterns`; an event whose map has no such `key` is dropped without an error. For a keyspace channel `Key` is the key and `Event` the event name; for a keyevent channel `Key` is the key and `Event` the event name from the channel. Pub/sub keeps no history, so only events after the subscription starts are seen. With `features.meta` true `meta` carries `_redis_channel`. The run does not end by itself; end it with a `terminate` hook, `cancel`, or end of input. Redis streams are not available through dfshell.
+The map `Parse` returns must contain a string `key` that matches one of `keyPatterns`; an event whose map has no such `key` is dropped without an error. For a keyspace channel `Key` is the key and `Event` the event name; for a keyevent channel `Key` is the key and `Event` the event name from the channel. Pub/sub keeps no history, so only events after the subscription starts are seen. With `features.meta` true `meta` carries `_redis_channel`. The run does not end by itself; end it with a `terminate` hook, `cancel`, or end of input.
 
 ### Redis change capture: streams
 
@@ -1619,7 +1619,7 @@ func GenerateQuery(p *models.PostgresDestQuery) ([]*models.PostgresDestQueryPayl
 - Records are written in batches. A failed batch is rejected as a whole and counted in `rowsRejected`; the engine does not retry it and does not undo batches that were committed before it, so a run that fails partway leaves those earlier batches in the destination.
 - The hook receives each record's `Data` as the read produced it, so the value types follow the cheat sheet above. [examples.md](examples.md#16-writing-into-a-destination) inserts a `bigint` and a `numeric` straight from `r.Data`. When a destination column needs a specific type, cast in the source query or in the statement.
 - The destination connection is opened for every pipeline, like the source one.
-- Every connector was checked end to end as both a source and a destination through dfshell.
+- Every connector was checked end to end as both a source and a destination.
 
 ### Destination options (`hooks.destinationOptions`)
 

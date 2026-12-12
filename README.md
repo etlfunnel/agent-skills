@@ -1,27 +1,28 @@
 # ETLFunnel Agent Skills
 
-Agent- and developer-facing reference docs for building on [ETLFunnel](https://etlfunnel.com): writing hooks, understanding connector behavior, and reading error codes. These are the same docs served to AI clients through ETLFunnel's MCP server (`docs_list` / `docs_search` / `docs_read` tools) — published here as plain Markdown so people (and any other tool) can browse them directly.
+Agent- and developer-facing reference docs for building on [ETLFunnel](https://etlfunnel.com): writing hooks, understanding connector behavior, and reading error codes. These are the same docs served to AI clients through ETLFunnel's MCP server (`docs_list` / `docs_search` / `docs_read` tools) — published here as installable [Claude Code skills](https://docs.claude.com/en/docs/claude-code/skills) (the open `SKILL.md` convention, also read by Cursor, Copilot and other assistants) so any AI coding assistant can find and load them, and so people can browse the same content directly.
 
-## Contents
+## Skills
 
-| Doc | What it covers |
+| Skill | Covers |
 |---|---|
-| [`docs/hooks.md`](docs/hooks.md) | The Go hook functions (transformer, checkpoint, backlog, destination write, terminate, per-connector source/destination hooks): names, signatures, rules and gotchas. |
-| [`docs/models.md`](docs/models.md) | Go types passed to and returned by hooks, per connector (source fetch/query structs, options, payloads, enums). |
-| [`docs/connectors.md`](docs/connectors.md) | Per-connector behavior for every supported source/destination type: how reads and writes work, config options, defaults, bounded reads, pitfalls. |
-| [`docs/examples.md`](docs/examples.md) | Worked hook examples. |
-| [`docs/client-folder.md`](docs/client-folder.md) | How user code is laid out in a job's generated `client/` folder. |
-| [`docs/api-limits.md`](docs/api-limits.md) | Page-size and bulk-delete limits every ETLFunnel API caller must respect. |
-| [`docs/EF_CODES.md`](docs/EF_CODES.md) | Structured event codes (EF-M metrics, EF-E errors) for mapping a log/metric event to a cause. |
-| [`docs/ERROR_MESSAGE_FORMAT.md`](docs/ERROR_MESSAGE_FORMAT.md) | How ETLFunnel engine error messages are structured. |
+| [`skills/etlfunnel-hooks`](skills/etlfunnel-hooks) | Writing hook functions (transformer, checkpoint, backlog, destination write, terminate, per-connector hooks), the Go types they receive/return, worked examples, and the generated `client/` folder layout. |
+| [`skills/etlfunnel-connectors`](skills/etlfunnel-connectors) | Per-connector config fields, auth options, read/write behavior, defaults and pitfalls for every supported source/destination type. |
+| [`skills/etlfunnel-errors`](skills/etlfunnel-errors) | EF-M/EF-E event codes, error message format, and the API's pagination/bulk-operation limits. |
 
-## A note on origin
+Each skill is a `SKILL.md` (short, always loaded when the skill triggers) plus a `references/` folder of the full docs (loaded only as needed) — see [skill-creator's anatomy of a skill](https://docs.claude.com/en/docs/claude-code/skills) if you want the general pattern.
 
-`hooks.md`, `models.md`, `connectors.md`, `examples.md` and `client-folder.md` were originally written for a standalone execution tool (internally "dfshell") that has since been folded into the ETLFunnel engine itself. A few passages still mention that tool's own WebSocket protocol, `register`/`run` commands, or `SH` error codes — those don't apply to the ETLFunnel engine. Everything about hook signatures, models, connector behavior, the yaegi interpreter, and EF codes is current and applies directly.
+## Installing
 
-## Using this with an AI coding assistant
+**Claude Code:**
+```
+/plugin marketplace add etlfunnel/agent-skills
+/plugin install etlfunnel-hooks@etlfunnel
+/plugin install etlfunnel-connectors@etlfunnel
+/plugin install etlfunnel-errors@etlfunnel
+```
 
-Point any assistant (Claude Code, Cursor, Copilot, etc.) at this repo, or clone it alongside your project, so it can look up hook signatures, connector config fields, and error codes while you write pipeline hooks.
+**Cursor, Copilot, or any other assistant with a skills convention:** clone this repo and copy the `skills/*` directories you want into your assistant's own skills folder (e.g. `.cursor/skills/`, `.github/skills/`), or just point the assistant at this repo directly — the `references/*.md` files are plain Markdown either way.
 
 ## License
 

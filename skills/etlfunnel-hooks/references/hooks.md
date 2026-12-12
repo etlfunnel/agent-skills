@@ -1,6 +1,6 @@
 # Hooks
 
-A hook is a piece of Go source you send inside a `run` request. The engine runs it with an interpreter (yaegi). Each hook is a function with a fixed name and signature; dfshell does not look inside it. Every type a hook receives or returns is listed field by field in [models.md](models.md), which is generated from the source and is the authority on field names and types. This page says what the engine does with them.
+A hook is a piece of Go source you send inside a `run` request. The engine runs it with an interpreter (yaegi). Each hook is a function with a fixed name and signature; the engine does not look inside it. Every type a hook receives or returns is listed field by field in [models.md](models.md), which is generated from the source and is the authority on field names and types. This page says what the engine does with them.
 
 Everything a hook needs is in this documentation: the signatures (below), the types ([models.md](models.md)), the connector-specific read and write hooks ([connectors.md](connectors.md)), what the interpreter can run ([Writing Go that runs in a hook](#writing-go-that-runs-in-a-hook)) and what values arrive ([Values in `Record.Data`](#values-in-recorddata)).
 
@@ -68,7 +68,7 @@ Pipeline hooks sit in the pipeline's `props.hooks`; fixtures and the pipeline or
 
 The order in which things happen decides what a hook sees and when it runs.
 
-1. **Request validation** (dfshell). A problem with any pipeline rejects the whole run before anything starts ([protocol.md](protocol.md)).
+1. **Request validation** (at submit time). A problem with any pipeline rejects the whole run before anything starts.
 2. **Per flow:** the flow orchestrator and pipeline orchestrator are called, replicas are created, and `SetupFixture` runs before the flow's pipelines.
 3. **Per pipeline, at start:** the source and destination connections are opened, then every hook source of the pipeline is compiled. A hook that does not compile, has no entry function of the right name, or has a different signature fails the pipeline with `EF-E664`, stage `hook_load`, before anything is read.
 4. **`TerminateRule` and `DestinationWriteRule` are called once**, before the read starts, to obtain their tune. Their `CheckInterval` then drives a timer (see the sections below).

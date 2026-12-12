@@ -35,7 +35,6 @@ Sections 1 to 4 and 6 to 15 were captured before `flow_done` gained `rowsRead`, 
 Events:
 
 ```json
-{"dfshell":"3.3.0","engine":"3.3.0","id":"","protocol":1,"type":"hello","v":1}
 {"id":"1","type":"done","v":1}
 {"id":"2","type":"done","v":1}
 {"id":"3","sources":[{"name":"files","type":13},{"name":"pg","type":3}],"type":"list","v":1}
