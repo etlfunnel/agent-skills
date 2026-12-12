@@ -1,4 +1,4 @@
-# ETLFunnel Knowledge Base
+# ETLFunnel Agent Skills
 
 Agent- and developer-facing reference docs for building on [ETLFunnel](https://etlfunnel.com): writing hooks, understanding connector behavior, and reading error codes. These are the same docs served to AI clients through ETLFunnel's MCP server (`docs_list` / `docs_search` / `docs_read` tools) — published here as plain Markdown so people (and any other tool) can browse them directly.
 
