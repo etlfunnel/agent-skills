@@ -477,7 +477,7 @@ Confirmed **not** available, despite being part of the same product: `etlfunnel/
 
 | Code | Stage | When |
 |---|---|---|
-| `EF-E664` | `hook_load` | Documented as: a hook of the pipeline did not compile, has no entry function of that name, has another signature, or imports a package that is not available. **Caveat:** `EF_CODES.md` itself still attributes this code to `adhoc/adhoc.go`, the file deleted along with the rest of the ad-hoc/yaegi mechanism on 2026-12-03 — treat this row as unverified against the current build path until it's re-confirmed; a hook that fails to compile once wired in is more likely to surface as a build-time Go compiler error than this code. |
+| `EF-E664` | `hook_load` | **Dead code, confirmed.** The constant is still declared in `errorcodes/public.go`, but the `adhoc/` package it belonged to was deleted along with the rest of the ad-hoc/yaegi mechanism on 2026-12-03, and a repo-wide search turns up zero emission sites left anywhere in the engine. A hook that fails to compile today fails the **build** of the generated project (see [client-folder.md](client-folder.md)), not a running pipeline, and carries no EF code — it's an ordinary Go build error. Don't expect to see this code in a current log. |
 | `EF-E101` | `source` | The read hook returned an error or panicked (`detail` is the error, or `hook panic: ...`), or returned options without the required field (for example an empty `Query`). Some connectors also raise their own code first (for SQL: `EF-E638` for PostgreSQL). |
 | `EF-E401` | none | A transform returned an error or panicked; one error per record. |
 | `EF-E402` | none | A terminate rule's `UserDefinedCheckFunc` returned an error. |

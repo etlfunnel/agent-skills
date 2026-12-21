@@ -247,8 +247,8 @@ Per-connector, per-category codes (not per log line — see [Adding a new code](
 | `EF-E652` | `errorcodes.RESTAPIRequestExecuteError` | REST API | Request-execute error | `core/source/restapi/implementation.go` |
 | `EF-E653` | `errorcodes.RESTAPIExtractError` | REST API | Extract/decode error | `core/source/restapi/implementation.go` |
 | `EF-E654` | `errorcodes.RESTAPIWebhookError` | REST API | Webhook server error | `core/source/restapi/implementation.go` (Warn on shutdown) |
-| `EF-E664` | `errorcodes.AdhocSourceBridgeError` | Ad-hoc | A pipeline hook could not be loaded (it does not compile, has no entry function of that name, has another signature or imports an unavailable package; stage `hook_load`), or the connector type has no ad-hoc source bridge | `adhoc/adhoc.go` |
-| `EF-E665` | `errorcodes.AdhocConnectivityTestFailed` | Ad-hoc | Connectivity test failed: the source could not be reached or authenticated, or the connector has no check | `adhoc/test.go` |
+| `EF-E664` | `errorcodes.AdhocSourceBridgeError` | Ad-hoc | **Dead code — see note below.** Constant still declared, but the `adhoc/` package it belonged to was deleted along with `dfshell`/yaegi on 2026-12-03 and nothing emits this code anymore. | — (`adhoc/adhoc.go`, deleted) |
+| `EF-E665` | `errorcodes.AdhocConnectivityTestFailed` | Ad-hoc | **Dead code — see note below.** Same removal; zero emission sites remain in the engine. | — (`adhoc/test.go`, deleted) |
 | `EF-E666` | `errorcodes.QdrantDispatchError` | Qdrant | Dispatch/config error (unknown capture method, unsupported query type, invalid filter) | `core/source/qdrant/executor.go`, `implementation.go` |
 | `EF-E667` | `errorcodes.QdrantRequestError` | Qdrant | Request execution error (scroll, get or search failed, for example a missing collection) | `core/source/qdrant/executor.go`, `implementation.go` |
 | `EF-E668` | `errorcodes.GraphQLDispatchError` | GraphQL | Dispatch/config error (unknown capture method, the query hook failed) | `core/source/graphql/executor.go` |
@@ -266,7 +266,15 @@ Per-connector, per-category codes (not per log line — see [Adding a new code](
 | `EF-E679` | `errorcodes.ActiveMQConsumeError` | ActiveMQ | Consume/receive error | `core/source/activemq/implementation.go` |
 | `EF-E680` | `errorcodes.ActiveMQAckError` | ActiveMQ | Disposition/ack error | `core/source/activemq/implementation.go` |
 | `EF-E681` | `errorcodes.ActiveMQParseError` | ActiveMQ | Parse error | `core/source/activemq/implementation.go` |
+| `EF-E682` | `errorcodes.IcebergDispatchError` | Iceberg | Dispatch/config error (unknown capture method) | `core/source/iceberg/executor.go` |
+| `EF-E683` | `errorcodes.IcebergReadError` | Iceberg | Read/scan error (full scan or CDC) | `core/source/iceberg/implementation.go` |
+| `EF-E684` | `errorcodes.DeltaReadError` | Delta Lake | Dispatch/config error or read/scan error (full scan or CDC) | `core/source/delta/executor.go`, `implementation.go` |
 | `EF-E685` | `errorcodes.InfluxDBReadError` | InfluxDB | Query/connection error | `core/source/influxdb/implementation.go` |
+| `EF-E686` | `errorcodes.DuckDBReadError` | DuckDB | Dispatch/config error or query/read error | `core/source/duckdb/executor.go`, `implementation.go` |
+| `EF-E687` | `errorcodes.InfluxDB2ReadError` | InfluxDB 2.x | Dispatch/config error or query/read error | `core/source/influxdb2/executor.go`, `implementation.go` |
+| `EF-E688` | `errorcodes.InfluxDB3ReadError` | InfluxDB 3.x | Dispatch/config error or query/read error | `core/source/influxdb3/executor.go`, `implementation.go` |
+
+> **Note on `EF-E664`/`EF-E665`:** these constants are still declared in `errorcodes/public.go`, but the `adhoc/` package they belonged to (the standalone `dfshell`/yaegi hook-interpreter tool) was deleted from the engine on 2026-12-03, and nothing in the current codebase emits either code — confirmed by a repo-wide search with zero hits outside the constant declarations themselves. A hook that fails to compile today fails the **build** of the generated project, not a running pipeline, and carries no EF code at all — it surfaces as an ordinary Go build error. Don't expect to see `EF-E664`/`EF-E665` in a current log; see [etlfunnel-hooks](../../etlfunnel-hooks/references/client-folder.md) for how a hook is actually validated now.
 
 ---
 
@@ -286,7 +294,7 @@ Same per-connector, per-category convention as EF-E6xx, for the SQL-family desti
 | `EF-E708` | `errorcodes.MariaWriteError` | Maria | Write/execute error | `core/destination/maria/implementation.go` |
 | `EF-E709` | `errorcodes.MicrosoftServerCommitError` | MSSQL | Commit/transaction error | `core/destination/mssql/implementation.go` |
 | `EF-E710` | `errorcodes.MicrosoftServerWriteError` | MSSQL | Write/execute error | `core/destination/mssql/implementation.go` |
-| `EF-E719` | `errorcodes.AgentWriteError` | Agent | Row sink write/flush error | `core/destination/agent/entry.go`, `adhoc/adhoc.go` |
+| `EF-E719` | `errorcodes.AgentWriteError` | Agent | Row sink write/flush error, or a failure reporting the pipeline's own outcome back | `core/destination/agent/entry.go`, `core/pipelinerunner/pipelinerunner.go`, `manager/flow.go` |
 | `EF-E720` | `errorcodes.GraphQLMutationError` | GraphQL | Mutation error (the request failed, the response carried a non-empty `errors` array, or the payload had no Mutation); the batch stops at that record | `core/destination/graphql/implementation.go` |
 | `EF-E721` | `errorcodes.SOAPWriteError` | SOAP | Request error (the request failed, the response carried a SOAP Fault, or the payload had no Body); the batch stops at that record | `core/destination/soap/implementation.go` |
 | `EF-E722` | `errorcodes.ADLSUploadError` | ADLS | Upload error | `core/destination/adls/implementation.go` |
@@ -294,6 +302,10 @@ Same per-connector, per-category convention as EF-E6xx, for the SQL-family desti
 | `EF-E725` | `errorcodes.SynapseWriteError` | Synapse | Write/execute error | `core/destination/synapse/implementation.go` |
 | `EF-E726` | `errorcodes.ActiveMQExecuteError` | ActiveMQ | Send error | `core/destination/activemq/implementation.go` |
 | `EF-E731` | `errorcodes.InfluxDBWriteError` | InfluxDB | Write/connection error | `core/destination/influxdb/implementation.go` |
+| `EF-E732` | `errorcodes.DuckDBCommitError` | DuckDB | Commit/transaction error | `core/destination/duckdb/implementation.go` |
+| `EF-E733` | `errorcodes.DuckDBWriteError` | DuckDB | Write/execute error | `core/destination/duckdb/implementation.go` |
+| `EF-E734` | `errorcodes.InfluxDB2WriteError` | InfluxDB 2.x | Write error | `core/destination/influxdb2/implementation.go` |
+| `EF-E735` | `errorcodes.InfluxDB3WriteError` | InfluxDB 3.x | Write error | `core/destination/influxdb3/implementation.go` |
 
 ---
 

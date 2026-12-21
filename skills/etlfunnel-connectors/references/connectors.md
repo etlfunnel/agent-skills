@@ -1583,7 +1583,7 @@ An in-process embedded engine, not a client-server database — "physical addres
 
 **Destination.** `destinationQuery` returns `[]*models.DuckDBDestQueryPayload{Query, Value}` (parameterized SQL, the same shape as the other SQL destinations); `destinationOptions` returns `models.DuckDBDestOptions{}` (empty — no destination-level tuning).
 
-No DuckDB-specific error code found in `EF_CODES.md`; a read or write failure likely surfaces as the generic source/destination error code every connector can raise.
+**Errors.** `EF-E686` (dispatch/read, source), `EF-E732` (commit, destination), `EF-E733` (write, destination).
 
 ---
 
@@ -1604,7 +1604,7 @@ A different connector from InfluxDB 1.x (34), not a mode on it — 2.x changed a
 
 **Destination.** `destinationQuery` returns `[]*models.InfluxDB2DestQueryPayload{Bucket, Measurement, Tags, Fields, Timestamp}` — `Bucket` is the per-record logical target, since a 2.x write handle is scoped to one bucket (the same shape MongoDB's per-record `Collection` already has). `destinationOptions` returns `models.InfluxDB2DestOptions{Precision time.Duration}` — fixed once for the whole flush, since the 2.x client sets write precision at client construction, not per point.
 
-No InfluxDB-2.x-specific error code found in `EF_CODES.md`.
+**Errors.** `EF-E687` (dispatch/read, source), `EF-E734` (write, destination).
 
 ---
 
@@ -1625,7 +1625,7 @@ A full engine rewrite from both 1.x and 2.x — IOx, Arrow/Parquet-backed, queri
 
 **Destination.** `destinationQuery` returns `[]*models.InfluxDB3DestQueryPayload{Table, Tags, Fields, Timestamp}`. `destinationOptions` returns `models.InfluxDB3DestOptions{NoSync bool}` — trades persistence confirmation for write speed (self-managed Core/Enterprise only), one flat run-fixed knob.
 
-No InfluxDB-3.x-specific error code found in `EF_CODES.md`.
+**Errors.** `EF-E688` (dispatch/read, source), `EF-E735` (write, destination).
 
 ---
 
