@@ -6,7 +6,7 @@ Agent- and developer-facing reference docs for building on [ETLFunnel](https://e
 
 | Skill | Covers |
 |---|---|
-| [`skills/etlfunnel-hooks`](skills/etlfunnel-hooks) | Writing hook functions (transformer, checkpoint, backlog, destination write, terminate, per-connector hooks), the Go types they receive/return, worked examples, and the generated `client/` folder layout. |
+| [`skills/etlfunnel-hooks`](skills/etlfunnel-hooks) | Writing hook functions (transformer, checkpoint, backlog, destination write, terminate, setup/teardown fixture, flow/pipeline/machine orchestrator, per-connector hooks), the Go types they receive/return, a worked example covering all ten, and the generated `client/` folder layout. |
 | [`skills/etlfunnel-connectors`](skills/etlfunnel-connectors) | Per-connector config fields, auth options, read/write behavior, defaults and pitfalls for every supported source/destination type. |
 | [`skills/etlfunnel-errors`](skills/etlfunnel-errors) | EF-M/EF-E event codes, error message format, and the API's pagination/bulk-operation limits. |
 
