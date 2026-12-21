@@ -1,6 +1,8 @@
 # ETLFunnel Agent Skills
 
-Agent- and developer-facing reference docs for building on [ETLFunnel](https://etlfunnel.com): writing hooks, understanding connector behavior, reading error codes, and working inside its multi-user change-set/release/workspace process. The hooks, connectors and errors skills are the same docs served to AI clients through ETLFunnel's MCP server (`docs_list` / `docs_search` / `docs_read` tools); the workflow skill is new here and not yet mirrored into that internal server. All of it is published as installable [Claude Code skills](https://docs.claude.com/en/docs/claude-code/skills) (the open `SKILL.md` convention, also read by Cursor, Copilot and other assistants) so any AI coding assistant can find and load them, and so people can browse the same content directly.
+[ETLFunnel](https://etlfunnel.com) is a data pipeline (ETL) platform: you connect sources and destinations, write small Go functions ("hooks") to transform and control the data in between, and run, review, and promote the result as a team.
+
+Agent- and developer-facing reference docs for building on ETLFunnel: writing hooks, understanding connector behavior, reading error codes, and working inside its multi-user change-set/release/workspace process. The hooks, connectors and errors skills are the same docs served to AI clients through ETLFunnel's MCP server (`docs_list` / `docs_search` / `docs_read` tools); the workflow skill is new here and not yet mirrored into that internal server. All of it is published as installable [Claude Code skills](https://docs.claude.com/en/docs/claude-code/skills) (the open `SKILL.md` convention, also read by Cursor, Copilot and other assistants) so any AI coding assistant can find and load them, and so people can browse the same content directly.
 
 ## Skills
 
