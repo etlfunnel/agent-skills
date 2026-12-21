@@ -1,190 +1,372 @@
-# Coming from the legacy `client/` folder
+# How a hook is written and wired up
 
-In a legacy job the user's code lives in a generated `client/` folder next to a `collection.json` and a `job.json`. A `run` request has no folder: everything the folder holds is sent inside the request itself. This page maps each legacy artifact to its place in the request, so code written for one is moved to the other mechanically. It assumes you have read [hooks.md](hooks.md) (what each hook does), [connectors.md](connectors.md) (the read and write hooks) and [models.md](models.md) (every type).
+There is no request that carries hook source as a JSON string, and no interpreter compiling it at run time. A hook is **plain Go source stored per-entity** in the studio (keyed by a PID), type-checked with `gopls` when you save it, and woven by codegen into a generated project that is built and run normally. A flow or pipeline wires a hook in by referencing its **PID** — never its source.
 
-## The legacy layout
+(An earlier version of this page, and of [hooks.md](hooks.md) and [examples.md](examples.md), described a different, JSON-request mechanism — "props.hooks.sourceQuery" strings interpreted at run time by an embedded Go interpreter, yaegi, via a standalone tool called `dfshell`. That tool, and the interpreter path, were removed from the engine on 2026-12-03. Everything on this page was verified directly against the current engine and studio source, and against a live studio instance, in December 2026.)
+
+## Contents
+
+- [The entity kinds](#the-entity-kinds)
+- [Package names and entry functions](#package-names-and-entry-functions)
+- [What a hook can import](#what-a-hook-can-import)
+- [Wiring hooks into a flow and a collection](#wiring-hooks-into-a-flow-and-a-collection)
+- [The generated `client/` folder](#the-generated-client-folder)
+- [A complete worked example](#a-complete-worked-example)
+- [Connector entity hooks (source and destination)](#connector-entity-hooks-source-and-destination)
+- [User libraries](#user-libraries)
+
+## The entity kinds
+
+Every kind of hook is one row in a per-workspace table, with Go source in its `code` column. This is the complete, current list (`kinds/kinds.go`, the one registry; `check_hook_code`'s `entityType` enum matches it):
+
+| Kind (API `entityType`) | Table | Has a `type`/sub-kind? | What it is |
+|---|---|---|---|
+| `transformer` | `transformer` | no | One step of a pipeline's transform chain |
+| `checkpoint` | `save_checkpoint` | no | A pipeline's checkpoint hook |
+| `backlog` | `incident_backlog` | no | A pipeline's backlog hook |
+| `terminate` | `terminate_rule` | no | A pipeline's termination rule |
+| `sink_write` | `sink_write_rule` | no | A pipeline's destination-write rule (generated package and function are both named "destinationwrite"/`DestinationWriteRule` — the API and UI call the entity "sink write") |
+| `fixture` | `fixture` | yes: `1` setup, `2` teardown | A flow's setup or teardown fixture |
+| `orchestrator` | `orchestrator` | yes: `1` flow, `2` pipeline, `3` machine | A flow orchestrator, a pipeline orchestrator, or (distributed runs only) a machine orchestrator |
+| `connector_entity` | `connector_entity` | no (varies by connector) | A connector's source or destination hook, nested under its connector |
+| `user_library` | `user_library` | no | Shared Go source — see [User libraries](#user-libraries) |
+
+A fixture or orchestrator's sub-kind is its `type` integer, set at creation and never `0` (the API rejects `type: 0` as missing). `1`/`2` for a fixture are `LU_FIXTURE_SETUP_TYPE`/`LU_FIXTURE_TEARDOWN_TYPE`; `1`/`2`/`3` for an orchestrator are `LU_ORCHESTRATOR_FLOW_TYPE`/`_PIPELINE_TYPE`/`_MACHINE_TYPE` (`luenum/fixture_enum.go`, `luenum/orchestrator_enum.go`).
+
+## Package names and entry functions
+
+When you save a hook's code (or call `check_hook_code` to check it first), the engine enforces two things: the file's `package` clause must be an exact, deterministic name, and codegen later calls one exact function name in that package. Both are confirmed directly — the package-name error ("package must be \"...\" for this entity") comes back live when you get it wrong, and the function name comes from the Go template codegen fills in (`template/pipeline_template.tmpl`, `template/fixture_template.tmpl`, `template/orchestration_template.tmpl`):
+
+| Kind | Package name | Entry function | Signature |
+|---|---|---|---|
+| `transformer` | `client_transformer_<pid>` | `Transformer` | `func Transformer(p *models.TransformerProps) ([]*models.Record, error)` |
+| `checkpoint` | `client_checkpoint_<pid>` | `Checkpoint` | `func Checkpoint(p *models.CheckpointProps) (*models.CheckpointTune, error)` |
+| `backlog` | `client_backlog_<pid>` | `Backlog` | `func Backlog(p *models.BacklogProps) (*models.BacklogTune, error)` |
+| `terminate` | `client_terminate_<pid>` | `TerminateRule` | `func TerminateRule(p *models.TerminateRuleProps) (*models.TerminateRuleTune, error)` |
+| `sink_write` | `client_destinationwrite_<pid>` | `DestinationWriteRule` | `func DestinationWriteRule(p *models.DestinationWriteProps) (*models.DestinationWriteTune, error)` |
+| `fixture`, type `1` (setup) | `client_fixture_<pid>` | `Setup` | `func Setup(p *models.FixtureProps) error` |
+| `fixture`, type `2` (teardown) | `client_fixture_<pid>` | `Teardown` | `func Teardown(p *models.FixtureProps) error` |
+| `orchestrator`, type `1` (flow) | `client_orchestrator_<pid>` | `FlowOrchestrator` | `func FlowOrchestrator(o *models.FlowOrchestratorProps) ([]models.FlowOrchestratorTune, error)` |
+| `orchestrator`, type `2` (pipeline) | `client_orchestrator_<pid>` | `PipelineOrchestrator` | `func PipelineOrchestrator(o *models.PipelineOrchestratorProps) ([]models.PipelineOrchestratorTune, error)` |
+| `orchestrator`, type `3` (machine) | `client_orchestrator_<pid>` | `MachineOrchestrator` | `func MachineOrchestrator(o *models.MachineOrchestratorProps) ([]models.MachineOrchestratorTune, error)` |
+| `connector_entity` | `client_connector_<connectorPid>_iso_entity_<pid>` | varies by connector — see [Connector entity hooks](#connector-entity-hooks-source-and-destination) | a method on a `type IUseConnector struct{}` you declare |
+| `user_library` | `client_userlibrary` (one shared package per workspace, **not** suffixed by PID) | none required | any helper names |
+
+These **ten** entry functions — `Transformer`, `Checkpoint`, `Backlog`, `TerminateRule`, `DestinationWriteRule`, `Setup`, `Teardown`, `FlowOrchestrator`, `PipelineOrchestrator`, `MachineOrchestrator` — are every hook a pipeline, flow or collection can carry, aside from the per-connector `connector_entity` methods. The field types each receives and returns (`TransformerProps`, `CheckpointTune`, ...) are in [models.md](models.md) and did not change with the removal above — `models.md` is generated straight from the engine's `models` package, not hand-written.
+
+A mismatch is caught immediately: an empty file saved as `checkpoint` PID 1 with `package hook` (instead of `package client_checkpoint_1`) comes back as `package must be "client_checkpoint_1" for this entity (found "hook")`. A package name that's merely well-formed Go compiles fine — `gopls` doesn't check that the entry function exists; a missing or misnamed one fails later, when the generated project is actually built (not at save time).
+
+## What a hook can import
+
+A hook's code is a plain Go file compiled as part of the `etlfunnel/execution` module (confirmed: that is the engine's own `go.mod` module path, and it is also the import path every hook uses for `models` and `cast`). There is **no yaegi allowlist, no restricted Go-version subset, and none of the "doesn't work in the interpreter" gotchas** an earlier version of this page described (range over an integer, the `maps`/`slices` packages, `min`/`max`/`clear`, and so on) — those applied only to the removed interpreter and do not apply here. A hook can use:
+
+- The full standard library.
+- `etlfunnel/execution/models` and `etlfunnel/execution/cast/<name>` (every exported declaration — [models.md](models.md)).
+- Any package already vendored by the `etlfunnel/execution` module — this includes `go.uber.org/zap` and the connector drivers `pgx`, `go-mysql`, the Mongo driver, `gocql`, `go-redis`, `sarama` (Kafka), `amqp091-go` (RabbitMQ), `go-elasticsearch`, and more (see `etlfunnel-execution/vendor/` if you need to check one).
+
+What a hook currently **cannot** do: import another hook, or import `etlfunnel/execution/client/userlibraries` — see [User libraries](#user-libraries), confirmed live below.
+
+## Wiring hooks into a flow and a collection
+
+A pipeline, flow and collection reference hooks by PID, in this shape (from the studio's own `update_flow_definition` and `create_collection`/`update_collection_definition` request bodies):
+
+```json
+{
+  "primarySource": {"pid": 1},
+  "destination": {"pid": 2},
+  "auxiliaryHub": {"name": "aux", "typePid": 6},
+  "orchestrator": {"pid": 11},
+  "setupFixture": {"pid": 21},
+  "teardownFixture": {"pid": 22},
+  "pipelines": [{
+    "name": "p",
+    "sourceIsolationEntity": {"pid": 101},
+    "destinationIsolationEntity": {"pid": 102},
+    "transformers": [{"pid": 31}, {"pid": 32}],
+    "checkpoint": {"pid": 41},
+    "backlog": {"pid": 42},
+    "terminate": {"pid": 43},
+    "destinationWrite": {"pid": 44}
+  }]
+}
+```
+
+A flow's `orchestrator` is its **pipeline** orchestrator (type `2`); a collection's own `orchestrator` (in `create_collection`/`update_collection_definition`) is the **flow** orchestrator (type `1`). A machine orchestrator (type `3`) is not part of either static definition — it belongs to a distributed run's plan, set up separately.
+
+`transformers` is explicitly an array: a pipeline's transform step is a **chain**, not a single hook. Every step's output is flat-mapped into the next step's input, in list order.
+
+## The generated `client/` folder
+
+Building a run folder writes every wired hook's saved code to a fixed path and generates the bridge files that call it (`codegen/*.go`, `kinds/kinds.go`):
 
 ```
 client/
-  connectors/connector_<id>/iso_entity_<id>/connector.go   a source or destination bridge
-  transformers/transformer_<id>/transformer.go             Transformer
-  checkpoints/checkpoint_<id>/checkpoint.go                Checkpoint
-  backlogs/backlog_<id>/backlog.go                         Backlog
-  destinationwrites/destinationwrite_<id>/destinationwrite.go   DestinationWriteRule
-  terminates/terminate_<id>/terminate.go                   TerminateRule
-  pipelines/flow_<id>/.../bridge.go                        generated wiring, not user code
-  userlibraries/userlibrary_<id>.go                        shared helpers
-connectors.go                                              generated registration, not user code
-collection.json                                            flows, sources, destinations, pipelines
-job.json                                                   execution mode, logging, retry, schedule
+  transformers/transformer_<pid>/transformer.go
+  checkpoints/checkpoint_<pid>/checkpoint.go
+  backlogs/backlog_<pid>/backlog.go
+  terminates/terminate_<pid>/terminate.go
+  destinationwrites/destinationwrite_<pid>/destinationwrite.go
+  fixtures/fixture_<pid>/fixture.go
+  orchestrators/orchestrator_<pid>/orchestrator.go
+  connectors/connector_<connectorPid>/iso_entity_<pid>/connector.go
+  userlibraries/userlibrary_<pid>.go
+  pipelines/flow_<flowPid>/pipeline_<name>/bridge.go     generated, not user code
+  bridge/fixture.go                                       generated, not user code
+  bridge/orchestrator.go                                  generated, not user code
 ```
 
-| Legacy artifact | In a request | Notes |
-|---|---|---|
-| `connectors/.../connector.go` for a source | `props.hooks.sourceQuery` of each pipeline (read modes) or the capture props and hooks (change modes) | One method of the bridge becomes one hook. See [the source bridge](#the-source-bridge-connectorgo-for-a-source). |
-| `connectors/.../connector.go` for a destination | `props.hooks.destinationQuery` and `destinationOptions` | See [the destination bridge](#the-destination-bridge-connectorgo-for-a-destination). |
-| `transformers/...` | `props.hooks.transform` (one source, or an array run in order) | Same function name; the signature's return type changed — see below. |
-| `checkpoints/...` | `props.hooks.checkpoint` | Same. |
-| `backlogs/...` | `props.hooks.backlog` | Same. |
-| `destinationwrites/...` | `props.hooks.destinationWrite` | Same. |
-| `terminates/...` | `props.hooks.terminate` | Same. |
-| Setup and teardown fixtures | the **flow's** `props.hooks.setupFixture` and `teardownFixture` | See [hooks.md](hooks.md#fixtures). Legacy also allows a fixture on a pipeline and on the job; a request has them on the flow only. |
-| Flow and pipeline orchestrators | the request's `hooks.flowOrchestrator`; the flow's `props.hooks.pipelineOrchestrator` | See [hooks.md](hooks.md#orchestrators). |
-| `pipelines/flow_<id>/.../bridge.go` | nothing: the request's `flows[].pipelines[]` replaces it | It only wires the functions above into the pipeline runner. |
-| `connectors.go` | nothing | It registers connector types; every connector is registered in the shipped engine. |
-| `userlibraries/...` | **not available** | See [User libraries](#user-libraries). |
-| `collection.json` | the `run` request | See [collection.json](#collectionjson). |
-| `job.json` | the request's `features` and the engine flags | See [job.json](#jobjson). |
-
-## Porting a hook
-
-Four of the five pipeline hooks keep their function name and signature as is; `Transformer` keeps its name but its return type changed from one record to a slice (see below). A legacy file
+The generated `pipeline_<name>/bridge.go` is a direct instantiation of this (real) template:
 
 ```go
-package client_transformer_16
+package client_flow_7_pipeline_p
 
 import (
-	"fmt"
-	"maps"
+	client_transformer_31 "etlfunnel/execution/client/transformers/transformer_31"
+	client_transformer_32 "etlfunnel/execution/client/transformers/transformer_32"
+	client_checkpoint_41 "etlfunnel/execution/client/checkpoints/checkpoint_41"
+	client_backlog_42 "etlfunnel/execution/client/backlogs/backlog_42"
+	client_terminate_43 "etlfunnel/execution/client/terminates/terminate_43"
+	client_destinationwrite_44 "etlfunnel/execution/client/destinationwrites/destinationwrite_44"
+	client_source_entity "etlfunnel/execution/client/connectors/connector_1/iso_entity_101"
+	client_destination_entity "etlfunnel/execution/client/connectors/connector_2/iso_entity_102"
 
-	ulib "etlfunnel/execution/client/userlibraries"
+	"etlfunnel/execution/contexts"
+	"etlfunnel/execution/core/destination"
+	"etlfunnel/execution/core/pipelinerunner"
+	"etlfunnel/execution/core/source"
 	"etlfunnel/execution/models"
 )
 
-func Transformer(param *models.TransformerProps) (*models.Record, error) {
-	...
+func PerformOperations(pcm *contexts.PipelineContextManager, producer source.ISourceRecordsProducer, consumer destination.IDestinationRecordsConsumer, pipelineDBConnector *models.PipelineDBConnectors) {
+	pipelinerunner.Run(pcm, producer, consumer, pipelineDBConnector, pipelinerunner.Config{
+		SourceBridge:         &client_source_entity.IUseConnector{},
+		DestinationBridge:    &client_destination_entity.IUseConnector{},
+		CheckpointFunc:       client_checkpoint_41.Checkpoint,
+		BacklogFunc:          client_backlog_42.Backlog,
+		TerminationRule:      client_terminate_43.TerminateRule,
+		DestinationWriteRule: client_destinationwrite_44.DestinationWriteRule,
+		TransformSteps: []pipelinerunner.TransformFunc{
+			client_transformer_31.Transformer,
+			client_transformer_32.Transformer,
+		},
+	})
 }
 ```
 
-becomes the string value of `transform` (the package name does not matter) once four things are checked:
+Nothing here is user-editable; it exists only to prove what calls your hook, with what name, and in what order.
 
-1. **Imports.** Only the packages in [hooks.md](hooks.md#packages-a-hook-can-import) exist. `etlfunnel/execution/client/userlibraries` does not: copy the helpers the hook uses into the same source.
-2. **Go features.** The interpreter does not support everything the compiler does: the `maps` package, `min`, `max`, `clear`, range over an integer or a function, most of `slices` ([hooks.md](hooks.md#writing-go-that-runs-in-a-hook)). The legacy sample above imports `maps` and needs `maps.Copy` replaced by a loop.
-3. **Values.** `Record.Data` holds the Go types in [hooks.md](hooks.md#values-in-recorddata). They are the same ones a legacy hook sees from the same connector.
-4. **Return type.** `Transformer` now returns `[]*models.Record` instead of `*models.Record` ([hooks.md](hooks.md#transform)): wrap a kept record as `[]*models.Record{param.Record}` (or the new record); `nil, nil` still drops it and a non-nil error still fails it, unchanged.
+## A complete worked example
 
-## The source bridge (`connector.go` for a source)
+One pipeline wired with every hook kind that exists. PIDs are placeholders — the studio assigns real ones on create.
 
-A legacy source bridge is a struct that implements the connector's whole `coreinterface.IClientDB<X>Source` interface: one `Generate...` method per capture method and `FetchRecords`. The methods the flow does not use panic with `unimplemented`. The job's `captureMethod` (a number) picks the method that runs.
+**1. The transform chain** (two steps; `transformer` PID 31, 32):
 
 ```go
-func (d *IUseConnector) GenerateQuery(param *models.PostgresSourceQuery) (*models.PostgresSourceQueryOptions, error) {
-	return &models.PostgresSourceQueryOptions{Query: "SELECT id, name FROM orders"}, nil
-}
-func (d *IUseConnector) GenerateWAL(param *models.PostgresSourceWAL) (*models.PostgresSourceWALOptions, error) {
-	panic("unimplemented")
+package client_transformer_31
+
+import "etlfunnel/execution/models"
+
+func Transformer(p *models.TransformerProps) ([]*models.Record, error) {
+	p.Record.Data["name"] = fmt.Sprint(p.Record.Data["name"])
+	return []*models.Record{p.Record}, nil
 }
 ```
 
-In a request the capture method is the flow's `capture` name (absent means the query mode), and the method's body becomes either a hook or props:
+```go
+package client_transformer_32
 
-- **Query modes** (the first row of each connector below) become `props.hooks.sourceQuery`, whose entry function and types are those of the bridge method. The body is copied; the receiver and the `panic` stubs are dropped.
-- **Change modes** take the options struct's plain fields as **props** of the pipeline, and its function-valued field (`ParseFn`) as the `parse` hook. The legacy method returns the whole struct, props and function together.
-- **User-defined** becomes `props.hooks.fetch` with the entry function `FetchRecords`.
+import "etlfunnel/execution/models"
 
-Per connector, with the legacy `captureMethod` number:
+func Transformer(p *models.TransformerProps) ([]*models.Record, error) {
+	if p.Record.Data["name"] == "" {
+		return nil, nil // drop
+	}
+	return []*models.Record{p.Record}, nil
+}
+```
 
-| Connector | Legacy `captureMethod` | Legacy method | In a request |
-|---|---|---|---|
-| PostgreSQL (3) | 1 query | `GenerateQuery` | `sourceQuery` |
-| | 2 notification | `GenerateNotification` | `"capture": "notification"` ([connectors.md](connectors.md#postgresql-change-capture-notifications)) |
-| | 3 WAL | `GenerateWAL` | `"capture": "wal"` ([connectors.md](connectors.md#postgresql-change-capture-wal)) |
-| | 4 user defined | `FetchRecords` | `"capture": "userDefined"` |
-| MySQL (1), MariaDB (2) | 1 query | `GenerateQuery` | `sourceQuery` |
-| | 2 binlog | `GenerateBinLog` | `"capture": "binlog"` ([connectors.md](connectors.md#mysql-and-mariadb-change-capture-binlog)) |
-| | 3 user defined | `FetchRecords` | `"capture": "userDefined"` |
-| SQL Server (4) | 1 query | `GenerateQuery` | `sourceQuery` |
-| | 2 service broker | `GenerateServiceBroker` | `"capture": "serviceBroker"` ([connectors.md](connectors.md#sql-server-change-capture-service-broker)) |
-| | 3 CDC | `GenerateCDC` | `"capture": "cdc"` ([connectors.md](connectors.md#sql-server-change-capture-cdc)) |
-| | 4 user defined | `FetchRecords` | `"capture": "userDefined"` |
-| Oracle (5) | 1 query | `GenerateQuery` | `sourceQuery` |
-| | 2 CDC | `GenerateCDC` | `"capture": "cdc"` ([connectors.md](connectors.md#oracle-change-capture-cdc-logminer)) |
-| | 3 user defined | `FetchRecords` | `"capture": "userDefined"` |
-| Redis (6) | 1 keys | `GenerateKeys` | `sourceQuery` |
-| | 2 streams | `GenerateStreams` | `"capture": "streams"` ([connectors.md](connectors.md#redis-change-capture-streams)) |
-| | 3 keyspace | `GenerateKeyspace` | `"capture": "keyspace"` ([connectors.md](connectors.md#redis-change-capture-keyspace-notifications)) |
-| | 4 user defined | `FetchRecords` | `"capture": "userDefined"` |
-| RabbitMQ (7) | 1 queue | `GenerateQueue` | `sourceQuery` |
-| | 2 exchange | `GenerateExchange` | `"capture": "exchange"` ([connectors.md](connectors.md#rabbitmq-change-capture-exchanges)) |
-| | 3 user defined | `FetchRecords` | `"capture": "userDefined"` |
-| Kafka (8) | 1 topic subscription | `GenerateSubscription` | `sourceQuery` |
-| | 2 partition assignment | `GenerateAssignment` | `"capture": "assignment"` ([connectors.md](connectors.md#kafka-change-capture-partition-assignment)) |
-| | 3 user defined | `FetchRecords` | `"capture": "userDefined"` |
-| Elasticsearch (9) | 1 query | `GenerateQuery` | `sourceQuery` |
-| | 2 user defined | `FetchRecords` | `"capture": "userDefined"` |
-| Qdrant (25) | 1 query | `GenerateQuery` | `sourceQuery` |
-| | 2 user defined | `FetchRecords` | `"capture": "userDefined"` |
-| GraphQL (26) | 1 query | `GenerateQuery` | `sourceQuery` |
-| | 2 user defined | `FetchRecords` | `"capture": "userDefined"` |
-| SOAP (27) | 1 query | `GenerateQuery` | `sourceQuery` |
-| | 2 user defined | `FetchRecords` | `"capture": "userDefined"` |
-| MongoDB (10) | 1 query | `GenerateQuery` | `sourceQuery` |
-| | 2 change stream | `GenerateStream` | `"capture": "changeStream"` ([connectors.md](connectors.md#mongodb-change-capture-change-streams-and-oplog)) |
-| | 3 oplog trailing | `GenerateOplogTrailing` | `"capture": "oplog"` |
-| | 4 user defined | `FetchRecords` | `"capture": "userDefined"` |
-| REST API (11) | 1 pagination | `GeneratePaginateRequest` | `sourceQuery` |
-| | 2 webhook | `GenerateWebhookRequest` | `"capture": "webhook"` ([connectors.md](connectors.md#rest-change-capture-webhook-and-cursor)) |
-| | 3 cursor | `GenerateCursorRequest` | `"capture": "cursor"` |
-| | 4 user defined | `FetchRecords` | `"capture": "userDefined"` |
-| Cassandra (12) | 1 query | `GenerateCQLQuery` | `sourceQuery` |
-| | 2 user defined | `FetchRecords` | `"capture": "userDefined"` |
-| CSV, JSON, Excel, Parquet, Avro, fixed-width (13 to 18) | 1 full scan | `GenerateScan` | `sourceQuery` |
-| | 2 user defined | `FetchRecords` | `"capture": "userDefined"` |
-| Snowflake (20) | 1 query | `GenerateQuery` | `sourceQuery` |
-| | 2 stream | `GenerateStream` | `"capture": "stream"` ([connectors.md](connectors.md#snowflake-change-capture-streams)) |
-| | 2 user defined | `FetchRecords` | `"capture": "userDefined"` |
-| BigQuery (21) | 1 query | `GenerateQuery` | `sourceQuery` |
-| | 2 storage read | `GenerateStorageRead` | `"capture": "storage"` ([connectors.md](connectors.md#google-bigquery-21)) |
-| | 3 user defined | `FetchRecords` | `"capture": "userDefined"` |
+**2. Checkpoint** (PID 41) — records the last committed position via the auxiliary connection:
 
-The change-mode props use the camelCase of the option field (`ChannelName` is `channelName`, `StartFile` is `startFile`); the exact list per mode, what is required and what is rejected is in [connectors.md](connectors.md). Where the options struct holds a value JSON cannot express, the prop takes an extended-JSON form (for example a Mongo timestamp, [connectors.md](connectors.md#mongodb-change-capture-change-streams-and-oplog)).
+```go
+package client_checkpoint_41
 
-## The destination bridge (`connector.go` for a destination)
+import "etlfunnel/execution/models"
 
-A legacy destination bridge implements `coreinterface.IClientDB<X>Dest`: `GenerateQuery(param *models.<X>DestQuery) ([]*models.<X>DestQueryPayload, error)` and `GenerateOptions(param *models.<X>DestQuery) (*models.<X>DestOptions, error)`. In a request they are `props.hooks.destinationQuery` and `props.hooks.destinationOptions`, with the same entry names and types ([connectors.md](connectors.md#writing-destinations)). The flow names the destination with `"destination": "<registered name>"`.
+func Checkpoint(p *models.CheckpointProps) (*models.CheckpointTune, error) {
+	// write the position of p.Records[len(p.Records)-1] through p.AuxiliaryDBConnMap
+	return &models.CheckpointTune{Action: models.ActionContinue}, nil
+}
+```
 
-## `collection.json`
+**3. Backlog** (PID 42) — runs on a transform or destination failure:
 
-| Legacy field | In a request |
-|---|---|
-| `flowDefinition[].flow.name` | `flows[].name` |
-| `flowDefinition[].source` (`name`, `connectionParams`, `type`, `captureMethod`) | `flows[].source` names a registered connection; its `config` is `connectionParams` and its `type` is `type` (set by `register`, [protocol.md](protocol.md)); `captureMethod` is `flows[].capture` |
-| `flowDefinition[].destination` | `flows[].destination` (a registered name); absent means the agent destination, which streams rows to the client |
-| `flowDefinition[].auxiliaryHub` | `flows[].auxiliary` (a registered name); one per flow, as in legacy |
-| `flowDefinition[].pipelines[]` | `flows[].pipelines[]` with `name` and `props` |
-| a pipeline's `transformers`, `checkpoint`, `backlog`, `terminate`, `destinationWrite` | the matching keys of the pipeline's `props.hooks` |
-| a pipeline's `sourceIsolationEntity`, `destinationIsolationEntity` | not available: a pipeline reads from the flow's one source and writes to its one destination |
-| a pipeline's own `setupFixture` and `teardownFixture` | not available: fixtures sit on the flow |
-| `flowDefinition[].setupFixture`, `teardownFixture` | the flow's `props.hooks.setupFixture` and `teardownFixture` |
-| `flowDefinition[].pipelineOrchestratorDefinition` | the flow's `props.hooks.pipelineOrchestrator` |
-| `flowOrchestratorDefinition` | the request's `hooks.flowOrchestrator` |
-| the collection's own `setupFixture` and `teardownFixture` | not available: use the flow-level fixtures |
-| `props` on a pipeline or a flow | the same `props` object |
+```go
+package client_backlog_42
 
-The connection configs are the same objects as in `connectionParams` (JSON text in `collection.json`, an object in `register`); see [connectors.md](connectors.md) for every field of each type.
+import "etlfunnel/execution/models"
 
-## `job.json`
+func Backlog(p *models.BacklogProps) (*models.BacklogTune, error) {
+	return &models.BacklogTune{Action: models.ActionContinue}, nil
+}
+```
 
-| Legacy field | In a request |
-|---|---|
-| `pipelinesExecutionMode` (`1` sequential, `2` optimal parallel, `3` all parallel) | `features.execution.mode` (`sequential`, `optimal_parallel`, `all_parallel`); default `all_parallel` |
-| `loggingLevel`, `logSink`, `metricLogDisabled` | `features.logs.run`, `features.logs.level`, `features.logs.metric`; the sink is always the event stream |
-| `emitRowMeta` | `features.meta` |
-| `retryPolicy`, `executionConfigJSON` (schedule), `runConfigJSON`, `tracing`, `tags`, `purpose` | not available: a request is one run, started by the client, with no retry, schedule or trace file |
-| the job's setup and teardown fixtures | not available: use the flow-level fixtures |
+**4. Terminate** (PID 43) — stop after 10,000 records:
+
+```go
+package client_terminate_43
+
+import (
+	"time"
+
+	"etlfunnel/execution/models"
+)
+
+func TerminateRule(p *models.TerminateRuleProps) (*models.TerminateRuleTune, error) {
+	max := uint64(10000)
+	return &models.TerminateRuleTune{MaxRecords: &max, CheckInterval: 1 * time.Second}, nil
+}
+```
+
+**5. Destination write rule** (PID 44) — batch size:
+
+```go
+package client_destinationwrite_44
+
+import (
+	"time"
+
+	"etlfunnel/execution/models"
+)
+
+func DestinationWriteRule(p *models.DestinationWriteProps) (*models.DestinationWriteTune, error) {
+	return &models.DestinationWriteTune{RecordsPerBatch: 200, CheckInterval: 30 * time.Second}, nil
+}
+```
+
+**6. Setup and teardown fixtures** (one `fixture` entity each, PID 21 type `1`, PID 22 type `2`):
+
+```go
+package client_fixture_21
+
+import "etlfunnel/execution/models"
+
+func Setup(p *models.FixtureProps) error {
+	return nil // e.g. create the destination table
+}
+```
+
+```go
+package client_fixture_22
+
+import "etlfunnel/execution/models"
+
+func Teardown(p *models.FixtureProps) error {
+	return nil
+}
+```
+
+**7. Pipeline orchestrator** (`orchestrator` PID 12, type `2`) — on the flow's `orchestrator`:
+
+```go
+package client_orchestrator_12
+
+import "etlfunnel/execution/models"
+
+func PipelineOrchestrator(o *models.PipelineOrchestratorProps) ([]models.PipelineOrchestratorTune, error) {
+	return nil, nil // one round, no replicas
+}
+```
+
+**8. Flow orchestrator** (`orchestrator` PID 11, type `1`) — on the collection's `orchestrator`:
+
+```go
+package client_orchestrator_11
+
+import "etlfunnel/execution/models"
+
+func FlowOrchestrator(o *models.FlowOrchestratorProps) ([]models.FlowOrchestratorTune, error) {
+	return nil, nil
+}
+```
+
+**9. Machine orchestrator** (distributed runs only; `orchestrator` type `3`) — splits one run across runners, called once in plan mode:
+
+```go
+package client_orchestrator_13
+
+import "etlfunnel/execution/models"
+
+func MachineOrchestrator(o *models.MachineOrchestratorProps) ([]models.MachineOrchestratorTune, error) {
+	var out []models.MachineOrchestratorTune
+	for i := 0; i < o.Machines; i++ {
+		out = append(out, models.MachineOrchestratorTune{Machine: i})
+	}
+	return out, nil
+}
+```
+
+**10. Source and destination** — see [Connector entity hooks](#connector-entity-hooks-source-and-destination) just below; they complete the ten.
+
+Wiring it together (`update_flow_definition` body, abbreviated):
+
+```json
+{
+  "orchestrator": {"pid": 12},
+  "setupFixture": {"pid": 21},
+  "teardownFixture": {"pid": 22},
+  "pipelines": [{
+    "name": "p",
+    "sourceIsolationEntity": {"pid": 101},
+    "destinationIsolationEntity": {"pid": 102},
+    "transformers": [{"pid": 31}, {"pid": 32}],
+    "checkpoint": {"pid": 41},
+    "backlog": {"pid": 42},
+    "terminate": {"pid": 43},
+    "destinationWrite": {"pid": 44}
+  }]
+}
+```
+
+and the collection that holds the flow:
+
+```json
+{"name": "my_collection", "collectionDefinition": {"flows": [{"pid": 7}], "orchestrator": 11}}
+```
+
+## Connector entity hooks (source and destination)
+
+A connector entity's package name is `client_connector_<connectorPid>_iso_entity_<pid>` (confirmed live). Inside it, declare `type IUseConnector struct{}` and give it one method per capture mode or write mode your connector supports — the method name and its parameter/return types are fixed per connector and per mode (`GenerateQuery`, `GenerateScan`, `GenerateCQLQuery`, `GenerateKeys`, `GenerateSubscription`, `GenerateQueue`, `GeneratePrefixScan`, `GeneratePaginateRequest`, ... for reads; `GenerateQuery`/`GenerateOptions` for writes — see [connectors.md](../../etlfunnel-connectors/references/connectors.md) for the full per-connector list). A method the pipeline's capture mode does not use can be omitted.
+
+```go
+package client_connector_1_iso_entity_101
+
+import "etlfunnel/execution/models"
+
+type IUseConnector struct{}
+
+func (d *IUseConnector) GenerateQuery(p *models.PostgresSourceQuery) (*models.PostgresSourceQueryOptions, error) {
+	return &models.PostgresSourceQueryOptions{Query: "SELECT id, name FROM orders"}, nil
+}
+```
+
+```go
+package client_connector_2_iso_entity_102
+
+import "etlfunnel/execution/models"
+
+type IUseConnector struct{}
+
+func (d *IUseConnector) GenerateQuery(p *models.PostgresDestQuery) ([]*models.PostgresDestQueryPayload, error) {
+	var out []*models.PostgresDestQueryPayload
+	for _, r := range p.Records {
+		out = append(out, &models.PostgresDestQueryPayload{Query: "INSERT INTO sales_copy(id, amount) VALUES ($1, $2)", Value: []any{r.Data["id"], r.Data["amount"]}})
+	}
+	return out, nil
+}
+```
 
 ## User libraries
 
-`client/userlibraries` is a package of helpers shared by the hooks of a job. A hook cannot import it, and hooks cannot import each other. The helpers a hook uses have to be copied into its source. If several hooks of one pipeline need the same helper, each carries its own copy; this is deliberate, so each hook is a self-contained string.
+A `user_library` entity lets you keep Go source in the studio outside any one hook. Every `user_library` entity in a workspace shares **one** package, `client_userlibrary` — the save check enforces that exact name regardless of the entity's PID, so two libraries in the same workspace are two files in one package, not two packages.
 
-Helpers that held state across hooks (for example a watermark kept in a package-level variable) do not share it: each hook of each pipeline has its own interpreter. Keep shared state in the **auxiliary connection**, as the legacy hooks do for checkpoints and backlogs, or in a file.
-
-## What has no equivalent
-
-- Scheduling, retries and run history: each `run` is one execution.
-- Tracing output.
-- Per-pipeline connection isolation, per-pipeline fixtures, job-level and collection-level fixtures.
-- The `userlibraries` import.
-- Reaching several destinations from one flow: a flow has one `destination`; use several flows.
-
-Everything else a legacy `client/` folder can hold is expressible in a request: every read mode of every connector, every write, and all of the hooks.
+**Confirmed live: a hook cannot currently import it.** A transformer hook with `import "etlfunnel/execution/client/userlibraries"` fails with `could not import etlfunnel/execution/client/userlibraries (no required module provides package "etlfunnel/execution/client/userlibraries")`. So, for now, copy any helper a hook needs directly into that hook's own source — the same rule as before, just no longer because of an interpreter restriction.

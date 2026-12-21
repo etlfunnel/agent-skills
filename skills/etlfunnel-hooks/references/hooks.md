@@ -1,8 +1,8 @@
 # Hooks
 
-A hook is a piece of Go source you send inside a `run` request. The engine runs it with an interpreter (yaegi). Each hook is a function with a fixed name and signature; the engine does not look inside it. Every type a hook receives or returns is listed field by field in [models.md](models.md), which is generated from the source and is the authority on field names and types. This page says what the engine does with them.
+A hook is a piece of Go source, stored per-entity in the studio and compiled normally as part of a generated project — **not** sent inside a request and **not** run by an interpreter. (An earlier version of this page described a different, now-removed mechanism: JSON `run` requests carrying hook source that an embedded interpreter, yaegi, compiled at request time via a standalone tool called `dfshell`. That tool and the interpreter path were removed from the engine on 2026-12-03. See [client-folder.md](client-folder.md) for how a hook is actually written, named and wired up today — read that page first if you are writing a hook from scratch.) Each hook is a function with a fixed name and signature; the engine does not look inside it. Every type a hook receives or returns is listed field by field in [models.md](models.md), which is generated from the source and is the authority on field names and types. This page says what the engine does with them at run time.
 
-Everything a hook needs is in this documentation: the signatures (below), the types ([models.md](models.md)), the connector-specific read and write hooks ([connectors.md](connectors.md)), what the interpreter can run ([Writing Go that runs in a hook](#writing-go-that-runs-in-a-hook)) and what values arrive ([Values in `Record.Data`](#values-in-recorddata)).
+Everything a hook needs is in this documentation: the signatures (below), the types ([models.md](models.md)), the connector-specific read and write hooks ([connectors.md](connectors.md)), what Go a hook can use ([Writing Go that runs in a hook](#writing-go-that-runs-in-a-hook)) and what values arrive ([Values in `Record.Data`](#values-in-recorddata)).
 
 ## Contents
 
@@ -21,48 +21,38 @@ Everything a hook needs is in this documentation: the signatures (below), the ty
 - [Values in `Record.Data`](#values-in-recorddata)
 - [Packages a hook can import](#packages-a-hook-can-import)
 - [Error codes a hook can cause](#error-codes-a-hook-can-cause)
-- [Coming from the legacy `client/` folder](#coming-from-the-legacy-client-folder)
+- [How a hook is written and wired up](#how-a-hook-is-written-and-wired-up)
 
 ## The hooks at a glance
 
-Every hook source starts with a `package` clause (any name) and imports what it uses. Hooks that use the engine's types import `etlfunnel/execution/models`.
+Every hook source starts with a `package` clause whose name is dictated by the entity (`client_transformer_<pid>`, `client_checkpoint_<pid>`, ...; see [client-folder.md](client-folder.md#package-names-and-entry-functions)) and imports what it uses. Hooks that use the engine's types import `etlfunnel/execution/models`.
 
 ```go
-package hook
+package client_transformer_16
 
 import "etlfunnel/execution/models"
 ```
 
-| Hook | Key | Placed in | Entry function | Input | Returns |
+| Hook | Entity kind | Wired into | Entry function | Input | Returns |
 |---|---|---|---|---|---|
-| Read | `sourceQuery` | pipeline `props.hooks` | per connector, [connectors.md](connectors.md#reading-the-source-hook) | `*models.<X>SourceQuery` | `*models.<X>SourceQueryOptions` |
-| Capture parse | `parse` | pipeline `props.hooks` | `Parse`, per capture mode, [connectors.md](connectors.md) | the raw event of the mode | `map[string]any` (or rows) |
-| Capture cursor | `nextPageToken` | pipeline `props.hooks` | `NextPageToken` (REST `cursor` only) | `[]byte`, `http.Header` | `string`, `bool` |
-| User-defined capture | `fetch` | pipeline `props.hooks` | `FetchRecords`, [connectors.md](connectors.md#user-defined-capture-every-connector) | `*models.<X>SourceFetch` | `<-chan *models.Record` |
-| Write | `destinationQuery` | pipeline `props.hooks` | `GenerateQuery`, [connectors.md](connectors.md#writing-destinations) | `*models.<X>DestQuery` | `[]*models.<X>DestQueryPayload` |
-| Write options | `destinationOptions` | pipeline `props.hooks` | `GenerateOptions` | `*models.<X>DestQuery` | `*models.<X>DestOptions` |
-| Transform | `transform` (one source, or an array run in order, flat-mapped) | pipeline `props.hooks` | `Transformer` | `*models.TransformerProps` | `[]*models.Record, error` |
-| Destination write rule | `destinationWrite` | pipeline `props.hooks` | `DestinationWriteRule` | `*models.DestinationWriteProps` | `*models.DestinationWriteTune, error` |
-| Checkpoint | `checkpoint` | pipeline `props.hooks` | `Checkpoint` | `*models.CheckpointProps` | `*models.CheckpointTune, error` |
-| Backlog | `backlog` | pipeline `props.hooks` | `Backlog` | `*models.BacklogProps` | `*models.BacklogTune, error` |
-| Terminate | `terminate` | pipeline `props.hooks` | `TerminateRule` | `*models.TerminateRuleProps` | `*models.TerminateRuleTune, error` |
-| Setup fixture | `setupFixture` | flow `props.hooks` | `SetupFixture` | `*models.FixtureProps` | `error` |
-| Teardown fixture | `teardownFixture` | flow `props.hooks` | `TeardownFixture` | `*models.FixtureProps` | `error` |
-| Pipeline orchestrator | `pipelineOrchestrator` | flow `props.hooks` | `PipelineOrchestrator` | `*models.PipelineOrchestratorProps` | `[]models.PipelineOrchestratorTune, error` |
-| Flow orchestrator | `flowOrchestrator` | the request's own `hooks` (one per run, not in a flow) | `FlowOrchestrator` | `*models.FlowOrchestratorProps` | `[]models.FlowOrchestratorTune, error` |
+| Read | `connector_entity` (source) | pipeline's `sourceIsolationEntity` | per connector, a method on `IUseConnector`, [connectors.md](connectors.md#reading-the-source-hook) | `*models.<X>SourceQuery` | `*models.<X>SourceQueryOptions` |
+| Capture parse | `connector_entity` (source) | same entity, a change-capture method | `Parse`, per capture mode, [connectors.md](connectors.md) | the raw event of the mode | `map[string]any` (or rows) |
+| Capture cursor | `connector_entity` (source) | same entity (REST `cursor` only) | `NextPageToken` | `[]byte`, `http.Header` | `string`, `bool` |
+| User-defined capture | `connector_entity` (source) | same entity, [connectors.md](connectors.md#user-defined-capture-every-connector) | `FetchRecords` | `*models.<X>SourceFetch` | `<-chan *models.Record` |
+| Write | `connector_entity` (destination) | pipeline's `destinationIsolationEntity` | per connector, a method on `IUseConnector`, [connectors.md](connectors.md#writing-destinations) | `*models.<X>DestQuery` | `[]*models.<X>DestQueryPayload` |
+| Write options | `connector_entity` (destination) | same entity | `GenerateOptions` | `*models.<X>DestQuery` | `*models.<X>DestOptions` |
+| Transform | `transformer` (one, or an array run in order, flat-mapped) | pipeline's `transformers[]` | `Transformer` | `*models.TransformerProps` | `[]*models.Record, error` |
+| Destination write rule | `sink_write` | pipeline's `destinationWrite` | `DestinationWriteRule` | `*models.DestinationWriteProps` | `*models.DestinationWriteTune, error` |
+| Checkpoint | `checkpoint` | pipeline's `checkpoint` | `Checkpoint` | `*models.CheckpointProps` | `*models.CheckpointTune, error` |
+| Backlog | `backlog` | pipeline's `backlog` | `Backlog` | `*models.BacklogProps` | `*models.BacklogTune, error` |
+| Terminate | `terminate` | pipeline's `terminate` | `TerminateRule` | `*models.TerminateRuleProps` | `*models.TerminateRuleTune, error` |
+| Setup fixture | `fixture`, type `1` | flow's `setupFixture` | `Setup` | `*models.FixtureProps` | `error` |
+| Teardown fixture | `fixture`, type `2` | flow's `teardownFixture` | `Teardown` | `*models.FixtureProps` | `error` |
+| Pipeline orchestrator | `orchestrator`, type `2` | flow's `orchestrator` | `PipelineOrchestrator` | `*models.PipelineOrchestratorProps` | `[]models.PipelineOrchestratorTune, error` |
+| Flow orchestrator | `orchestrator`, type `1` | collection's `orchestrator` | `FlowOrchestrator` | `*models.FlowOrchestratorProps` | `[]models.FlowOrchestratorTune, error` |
+| Machine orchestrator (distributed runs) | `orchestrator`, type `3` | a distributed run's plan, not a static definition | `MachineOrchestrator` | `*models.MachineOrchestratorProps` | `[]models.MachineOrchestratorTune, error` |
 
-Where the keys sit in a request:
-
-```json
-{"cmd":"run","hooks":{"flowOrchestrator":"package hook ..."},
- "flows":[{"name":"f","source":"pg","destination":"wh",
-   "props":{"hooks":{"setupFixture":"...","teardownFixture":"...","pipelineOrchestrator":"..."}},
-   "pipelines":[{"name":"p","props":{"hooks":{
-     "sourceQuery":"...","destinationQuery":"...","destinationOptions":"...",
-     "transform":["...","..."],"destinationWrite":"...","checkpoint":"...","backlog":"...","terminate":"..."}}}]}]}
-```
-
-Pipeline hooks sit in the pipeline's `props.hooks`; fixtures and the pipeline orchestrator sit in the **flow's** `props.hooks`; the flow orchestrator sits in the request's top-level `hooks`. Every hook except `sourceQuery` (or the capture hooks that replace it) is optional.
+How these PIDs sit in a flow and a collection's own definition, and the full worked example wiring every one of them into one pipeline, are in [client-folder.md](client-folder.md#wiring-hooks-into-a-flow-and-a-collection). Every hook except the source connector entity (or the capture method that replaces its query mode) is optional.
 
 ## How a pipeline runs
 
@@ -70,7 +60,7 @@ The order in which things happen decides what a hook sees and when it runs.
 
 1. **Request validation** (at submit time). A problem with any pipeline rejects the whole run before anything starts.
 2. **Per flow:** the flow orchestrator and pipeline orchestrator are called, replicas are created, and `SetupFixture` runs before the flow's pipelines.
-3. **Per pipeline, at start:** the source and destination connections are opened, then every hook source of the pipeline is compiled. A hook that does not compile, has no entry function of the right name, or has a different signature fails the pipeline with `EF-E664`, stage `hook_load`, before anything is read.
+3. **Per pipeline, at start:** the source and destination connections are opened. (Every hook of the pipeline was already compiled earlier, as part of building the generated project — see [client-folder.md](client-folder.md) — so a hook that doesn't compile, is missing its entry function, or has the wrong signature fails the **build**, before any run starts, not a running pipeline.)
 4. **`TerminateRule` and `DestinationWriteRule` are called once**, before the read starts, to obtain their tune. Their `CheckInterval` then drives a timer (see the sections below).
 5. **The read hook is called once** (`GenerateQuery` or the capture mode's hook) and the source starts producing records.
 6. **For every source record**, in order: the transform chain runs, then every record it produced goes to the destination.
@@ -87,11 +77,11 @@ A pipeline's end reason is `success`, `failure`, `terminated` or `cancelled` ([p
 
 ## Rules for every hook
 
-- **One source, one entry function.** A hook is a single Go source. It cannot import another hook, and it cannot import the legacy `etlfunnel/execution/client/userlibraries` package (compile error, `EF-E664`). Put helper functions and constants in the same source, next to the entry function; the legacy `userlibraries` helpers have to be copied in.
-- **The package name is free.** `package hook` and `package client_transformer_16` both work.
+- **One source, one entry function.** A hook is a single Go source. It cannot import another hook, and — confirmed live — it cannot import `etlfunnel/execution/client/userlibraries` either (`could not import ...: no required module provides package`). Put helper functions and constants in the same source, next to the entry function; a `user_library` entity's helpers have to be copied in, the same as any other hook's.
+- **The package name is not free.** It is dictated by the entity and checked when you save: `client_transformer_<pid>`, `client_checkpoint_<pid>`, and so on — see [client-folder.md](client-folder.md#package-names-and-entry-functions) for the exact name of every kind. Saving the wrong one fails immediately with `package must be "..." for this entity`.
 - **Return values.** The tune or record is a pointer. Returning `nil, nil` is meaningful only where stated below: for a transform it drops the record, for a checkpoint or backlog it means "continue", and for `TerminateRule` and `DestinationWriteRule` it is an error (`EF-E502`, `EF-E503`).
 - **Errors and panics.** An error return is handled as described for each hook. A **panic is turned into an error** whose detail starts with `hook panic:`; it never takes the engine down.
-- **State.** The interpreter is created fresh for each pipeline, so package-level variables persist across the calls within one pipeline and are not shared with other pipelines. The flow orchestrator is the one hook whose interpreter is kept for the whole run. Hooks of one pipeline run one at a time on that pipeline's goroutine; a hook that starts goroutines of its own has to synchronise them (`sync` works).
+- **State.** Unverified against the current build (written for the removed interpreter, where each pipeline got a fresh instance): package-level variables likely persist across every call to a given hook for the life of one run's process, including across different pipelines if they happen to share the same entity PID, since a hook's package is now loaded once into a normal compiled binary rather than re-instantiated per pipeline. Until this is re-confirmed, keep state in the auxiliary connection or a file rather than relying on a package-level variable, exactly as the rest of this page already recommends. Hooks of one pipeline run one at a time on that pipeline's goroutine; a hook that starts goroutines of its own has to synchronise them (`sync` works).
 - **Hooks are not sandboxed.** They can read files, open network connections and use any connection the flow holds. See the safety notes in [README.md](README.md#safety-read-this-before-pointing-it-at-anything-real).
 - **Idempotence.** Destination, checkpoint and backlog hooks run once per batch; write them so that a repeat is harmless.
 - **The auxiliary connection.** Hooks that receive `AuxiliaryDBConnMap` get the flow's `auxiliary` connection there, under the name it was registered with ([concepts.md](concepts.md#auxiliary-connection-optional)). Turn a connection into a driver client with the `cast` helper of its type ([models.md](models.md#package-cast)).
@@ -225,11 +215,11 @@ A change-capture read never ends by itself, so it needs this hook, `cancel`, or 
 ## Fixtures
 
 ```go
-func SetupFixture(p *models.FixtureProps) error
-func TeardownFixture(p *models.FixtureProps) error
+func Setup(p *models.FixtureProps) error
+func Teardown(p *models.FixtureProps) error
 ```
 
-Set in the **flow's** `props.hooks`. `SetupFixture` runs before the flow's pipelines and `TeardownFixture` after them, and the teardown runs even when the setup failed. An error from the teardown makes the run `completed_with_errors` (the data was already written), not `failed`.
+Two separate `fixture` entities (type `1` setup, type `2` teardown), set as the flow's `setupFixture` and `teardownFixture`. `Setup` runs before the flow's pipelines and `Teardown` after them, and the teardown runs even when the setup failed. An error from the teardown makes the run `completed_with_errors` (the data was already written), not `failed`.
 
 | `FixtureProps` field | Meaning |
 |---|---|
@@ -241,14 +231,14 @@ Set in the **flow's** `props.hooks`. `SetupFixture` runs before the flow's pipel
 Turn a connection into the driver's client with the `cast` helper of its type. A fixture can, for instance, create the destination table the pipelines then write into:
 
 ```go
-package hook
+package client_fixture_21
 
 import (
 	"etlfunnel/execution/models"
 	cast "etlfunnel/execution/cast/maria"
 )
 
-func SetupFixture(p *models.FixtureProps) error {
+func Setup(p *models.FixtureProps) error {
 	conn, err := cast.CastAsMariaConnection(p.DestDBConn)
 	if err != nil {
 		return err
@@ -264,7 +254,7 @@ func SetupFixture(p *models.FixtureProps) error {
 
 ## Orchestrators
 
-An orchestrator replaces a flow or a pipeline with replicas. Each replica is reported under its own name in `row`, `error` and `flow_done` events, and a `replicas` event says what replaced what ([protocol.md](protocol.md#replicas)).
+An orchestrator replaces a flow or a pipeline with replicas. One `orchestrator` entity kind covers three roles, picked by the entity's `type`: `1` is a flow orchestrator (wired as a **collection's** own `orchestrator`), `2` is a pipeline orchestrator (wired as a **flow's** `orchestrator`), and `3` is a machine orchestrator, covered on its own just below.
 
 ```go
 func FlowOrchestrator(o *models.FlowOrchestratorProps) ([]models.FlowOrchestratorTune, error)
@@ -278,12 +268,12 @@ func PipelineOrchestrator(o *models.PipelineOrchestratorProps) ([]models.Pipelin
 
 A tune is `{ParentName, ReplicaName, ReplicaProps}`: `ParentName` names the flow or pipeline being replicated, `ReplicaName` is the new name, and `ReplicaProps` (optional) replaces the replica's props.
 
-- **The orchestrator is called again after every round.** It must return nothing to stop, otherwise it replicates forever. A **flow** orchestrator is kept between rounds, so a package-level variable can count rounds. A **pipeline** orchestrator is not: decide from the names (for example skip names that already look like replicas).
+- **The orchestrator is called again after every round.** It must return nothing to stop, otherwise it replicates forever. Whether a package-level variable reliably counts rounds is part of the state caveat above (unverified against the current build) — deciding from the names (for example skip names that already look like replicas) works regardless of that.
 - **A replica inherits its parent's props** (its hooks, so it reads and writes like the parent). Give `ReplicaProps` to replace them with props of your own.
 - A flow the flow orchestrator does not return never runs and is reported `failure`; see [protocol.md](protocol.md#replicas).
 
 ```go
-package hook
+package client_orchestrator_11
 
 import "etlfunnel/execution/models"
 
@@ -299,6 +289,24 @@ func FlowOrchestrator(o *models.FlowOrchestratorProps) ([]models.FlowOrchestrato
 		out = append(out,
 			models.FlowOrchestratorTune{ParentName: f.Name, ReplicaName: f.Name + "_a"},
 			models.FlowOrchestratorTune{ParentName: f.Name, ReplicaName: f.Name + "_b"})
+	}
+	return out, nil
+}
+```
+
+### Machine orchestrator (distributed runs)
+
+```go
+func MachineOrchestrator(o *models.MachineOrchestratorProps) ([]models.MachineOrchestratorTune, error)
+```
+
+The tenth hook, and the odd one out: it is not part of a flow or collection's static definition at all. It belongs to a distributed run's plan, called once before the run starts to split it across `o.Machines` machines (`o.Runners`, `o.Flows`, `o.RunID` describe what is being split). Each `MachineOrchestratorTune.Machine` names one machine, with `Props` and `Notes` for it; the machine's own `FixtureProps`/orchestrator `Props` later see that portion through `Machine *MachinePartition` (`Index`, `Count`, `RunID`, and the `Props` this hook returned for it).
+
+```go
+func MachineOrchestrator(o *models.MachineOrchestratorProps) ([]models.MachineOrchestratorTune, error) {
+	var out []models.MachineOrchestratorTune
+	for i := 0; i < o.Machines; i++ {
+		out = append(out, models.MachineOrchestratorTune{Machine: i})
 	}
 	return out, nil
 }
@@ -329,25 +337,9 @@ func Checkpoint(p *models.CheckpointProps) (*models.CheckpointTune, error) {
 
 ## Writing Go that runs in a hook
 
-The interpreter is yaegi v0.16.1. Everything below was tried against it.
+A hook is compiled normally as part of the `etlfunnel/execution` module — there is no interpreter, no restricted Go-version subset, and no list of unsupported language features. (An earlier version of this page described such a list — `for i := range 3`, `min`/`max`/`clear`, the `maps` package, most of `slices`, and others, all said not to work — none of that applies: it described the removed yaegi interpreter, not this build system.) Write ordinary Go; the one thing enforced beyond the compiler is the exact `package` name the entity requires ([client-folder.md](client-folder.md#package-names-and-entry-functions)).
 
-**Works:** the language as of Go 1.20, with generics; the additions of Go 1.21 and later mostly do not (see below). Functions, closures, methods, interfaces, embedded structs, struct tags, package-level variables and constants, `init()`, `defer`/`recover`, type switches and assertions, labeled loops, `iota`, variadic functions, named results, generics (type parameters on functions and types, constraints; a type parameter that is only inferable from a function-literal argument, like `U` in `Map(xs, func(i int) string {...})`, fails to compile, so write the type arguments explicitly: `Map[int, string](...)`), goroutines, channels, `select`, `sync`, `sync/atomic`, `for range` over slices, maps, strings and channels, `fmt.Errorf` with `%w` and `errors.Is`, and helper functions declared in the same source.
-
-**Does not work:**
-
-| Feature | What happens | Use instead |
-|---|---|---|
-| `for i := range 3` (range over an integer) | panic | `for i := 0; i < 3; i++` |
-| Range over a function (`for v := range seq`) | panic | call the function with a callback |
-| Builtins `min`, `max`, `clear` | compile error `undefined` | write `if` or a small helper; `for k := range m { delete(m, k) }` |
-| Package `maps` | compile error | a loop over the map |
-| Most of package `slices` (`Sort`, `SortFunc`, `Reverse`, `Max`, `Equal`, `Clone`, `Compact`, `Insert`, `Delete`) | compile error | `sort.Slice`, `sort.Strings`, `sort.Ints`, or a loop; `slices.Contains`, `slices.Index`, `slices.IndexFunc` and `slices.ContainsFunc` do work |
-| Package `unsafe`, `os/exec` | compile error | not available |
-| Returning a comparison of interface values as an `any` (`return err != nil` from a function whose result is `any`) | panic | assign it first: `ok := err != nil; return ok`; ordinary `if err != nil` and a `bool` result are fine |
-| An arithmetic, unary or concatenation expression assigned directly into a record map element (`p.Record.Data["x"] = n + 2`, `= s + "b"`, `= -n`, also through `Meta` or an alias of `Data`) | the function returns `nil, nil`, so the record is **silently dropped**: no error, `rowsRead` above `rows`, run `ok` | compute into a variable first (`x := s + "b"; p.Record.Data["k"] = x`), or parenthesise or wrap the expression (`= (n + 2)`, `= fmt.Sprint(n + 2)`) |
-| Importing any module not listed under [Packages a hook can import](#packages-a-hook-can-import) (`github.com/google/uuid`, the repository's own `helper` or `client/userlibraries`) | `EF-E664`, "unable to find source related to" | write the helper in the hook source |
-
-A compile error in a hook is reported with the position inside your source (for example `compile: _.go:2:19: expected ')', found '{'`), so a hook can be checked by sending it to a run against any source; `EF-E664` with stage `hook_load` means the hook did not load.
+Saving a hook's code runs `gopls` against it immediately and reports a real compiler diagnostic at the position in your source — for example `p.Records undefined (type *models.DestinationWriteProps has no field or method Records)`, or `package must be "client_transformer_16" for this entity (found "hook")`. An import outside what's listed in [Packages a hook can import](#packages-a-hook-can-import) fails the same way, for example `could not import etlfunnel/execution/client/userlibraries (no required module provides package ...)`. `gopls` checks the file in isolation, though: it does not know whether the entity's required entry function (`Transformer`, `Checkpoint`, ...) is present, missing, or misnamed — that is only caught later, when the generated project is actually built.
 
 ## Values in `Record.Data`
 
@@ -473,18 +465,19 @@ func toFloat(v any) (float64, bool) {
 
 ## Packages a hook can import
 
-- The **standard library**, except `unsafe`, `os/exec` and the generic packages `maps` and (most of) `slices` named above.
+A hook is compiled as part of the `etlfunnel/execution` module, so it can import the full standard library and anything that module already vendors — there is no allowlist in the interpreter sense. Confirmed useful ones:
+
 - `etlfunnel/execution/models` (every exported declaration, [models.md](models.md)) and `etlfunnel/execution/cast/<name>` for each connector ([models.md](models.md#package-cast)).
 - `go.uber.org/zap`.
 - Drivers, to use a client a `cast` helper returns: `github.com/jackc/pgx/v5` (with `pgconn` and `pgtype`), `github.com/go-mysql-org/go-mysql/client` and `.../mysql`, `go.mongodb.org/mongo-driver/v2/mongo`, `.../bson` and `.../mongo/options`, `github.com/gocql/gocql`, `github.com/redis/go-redis/v9`, `github.com/IBM/sarama`, `github.com/rabbitmq/amqp091-go`, `github.com/elastic/go-elasticsearch/v8` (with `esapi`), `github.com/qdrant/go-client/qdrant`.
 
-Nothing else is available; an import outside this list fails the hook with `EF-E664`.
+Confirmed **not** available, despite being part of the same product: `etlfunnel/execution/client/userlibraries` — see [User libraries](client-folder.md#user-libraries). A package the `etlfunnel/execution` module does not already require (an arbitrary `github.com/...` module) fails with a plain Go `BrokenImport` diagnostic, not a special error code.
 
 ## Error codes a hook can cause
 
 | Code | Stage | When |
 |---|---|---|
-| `EF-E664` | `hook_load` | A hook of the pipeline did not compile, has no entry function of that name, has another signature, or imports a package that is not available. Message `failed to load hooks` (or `failed to load source hook`, `failed to load destination hooks`); `detail` says which hook and why. The pipeline ends `failure` before anything is read. |
+| `EF-E664` | `hook_load` | Documented as: a hook of the pipeline did not compile, has no entry function of that name, has another signature, or imports a package that is not available. **Caveat:** `EF_CODES.md` itself still attributes this code to `adhoc/adhoc.go`, the file deleted along with the rest of the ad-hoc/yaegi mechanism on 2026-12-03 — treat this row as unverified against the current build path until it's re-confirmed; a hook that fails to compile once wired in is more likely to surface as a build-time Go compiler error than this code. |
 | `EF-E101` | `source` | The read hook returned an error or panicked (`detail` is the error, or `hook panic: ...`), or returned options without the required field (for example an empty `Query`). Some connectors also raise their own code first (for SQL: `EF-E638` for PostgreSQL). |
 | `EF-E401` | none | A transform returned an error or panicked; one error per record. |
 | `EF-E402` | none | A terminate rule's `UserDefinedCheckFunc` returned an error. |
@@ -496,6 +489,6 @@ Nothing else is available; an import outside this list fails the hook with `EF-E
 
 Codes without a stage arrive as `error` events taken from the engine's log lines, next to the typed one when there is one ([protocol.md](protocol.md#flow_done)). The full list is in `EF_CODES.md`, shipped next to these files.
 
-## Coming from the legacy `client/` folder
+## How a hook is written and wired up
 
-The legacy folder and its mapping to a request are in [client-folder.md](client-folder.md).
+The entity kinds, their package names and entry functions, what a hook can import, and a complete worked example covering every hook kind are in [client-folder.md](client-folder.md).

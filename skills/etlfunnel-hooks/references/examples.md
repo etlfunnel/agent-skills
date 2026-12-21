@@ -1,5 +1,7 @@
 # Examples
 
+**The transport shown below no longer exists.** Every request/event pair here went through `dfshell`, a standalone tool that accepted a hook's Go source as a JSON string (`props.hooks.sourceQuery`, and so on) and compiled it at request time with an embedded interpreter. That tool was deleted from the engine on 2026-12-03 — see [client-folder.md](client-folder.md) for how a hook is actually written and wired today, and the complete worked example there instead of this page, if what you need is "how do I write and wire a hook." What's still likely useful here: the **per-connector row shapes** (what `data` looks like for a given column/field type), since those came from the real connectors the current engine still uses — but they aren't re-verified against the current build, and [connectors.md](../../etlfunnel-connectors/references/connectors.md) is the actively maintained source for connector behavior.
+
 Every output below was captured from a real run of this build against real services (PostgreSQL 15, MySQL 8, SQL Server 2022, Oracle Free 23, MongoDB 6, Redis 7, Elasticsearch 8.10, RabbitMQ 3, Kafka 3.9, Cassandra 4.1, and local files). Requests are shown one per line; the long `run` requests are wrapped here for readability but are one line on the wire. Timestamps and millisecond values differ on your machine. Lines are shortened with `...` where marked.
 
 Event keys are shown in the order they were printed; do not depend on key order.

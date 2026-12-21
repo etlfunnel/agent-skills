@@ -1,8 +1,10 @@
 # Connectors
 
-Every readable system has a numeric **type** you give to `register`, a **config** that describes the server, and a **source hook** that describes one read. The config goes in `register`; every config field with its JSON name, Go type and whether it is required is listed in [models.md](models.md#connection-configs-the-config-object-of-register). The hook goes on a pipeline in `run`, in `props.hooks.sourceQuery` (see [Reading: the source hook](#reading-the-source-hook)). The read parameters named in this page (`query`, `topics`, `files`, ...) are the fields of the options that hook returns.
+Every readable system has a numeric **type** you give to a connector when you create it, a **config** that describes the server, and a **source hook** that describes one read. The config is the connector's own fields; every config field with its JSON name, Go type and whether it is required is listed in [models.md](models.md#connection-configs-the-config-object-of-register). The hook is a `connector_entity` wired as the pipeline's `sourceIsolationEntity` — a method on a `type IUseConnector struct{}` you declare, in a package named `client_connector_<connectorPid>_iso_entity_<pid>` (see [client-folder.md](../../etlfunnel-hooks/references/client-folder.md#connector-entity-hooks-source-and-destination) in the `etlfunnel-hooks` skill for how that's written and wired). The read parameters named in this page (`query`, `topics`, `files`, ...) are the fields of the options that method returns.
 
-Only these 30 types can be read. Type `24` is the engine's internal output channel and cannot be registered as a source (`SH005`).
+**A note on every code snippet below.** For brevity, every per-connector example on this page (after the one under [Reading: the source hook](#reading-the-source-hook)) is shown as `package hook` with a bare function — the shorthand this page used before the per-entity mechanism existed. The function body and logic in each snippet is still accurate; the package line and the function's not being a method are not. The real required form for a source or destination hook is `package client_connector_<connectorPid>_iso_entity_<pid>`, with the function declared as a method on `type IUseConnector struct{}` — see [client-folder.md](../../etlfunnel-hooks/references/client-folder.md#connector-entity-hooks-source-and-destination) in the `etlfunnel-hooks` skill for the exact shape and a full worked example.
+
+Only these 36 types can be read. Type `24` is the engine's internal output channel and cannot be registered as a source.
 
 | Type | System | Required read parameters | Optional read parameters |
 |---|---|---|---|
@@ -36,17 +38,25 @@ Only these 30 types can be read. Type `24` is the engine's internal output chann
 | 29 | [Azure Data Lake Storage](#azure-data-lake-storage-29) | `container` | `prefix`, `maxResults` |
 | 30 | [Azure Synapse Analytics](#azure-synapse-analytics-30) | `query` | none |
 | 31 | [ActiveMQ](#activemq-31) | `address` | `routingType`, `durableSubscription`, `credit`, `drainToEmpty` |
+| 32 | [Iceberg](#iceberg-32) | `table` | `snapshotID` (full scan), `fromSnapshotID`/`toSnapshotID` (CDC) |
+| 33 | [Delta Lake](#delta-lake-33) | `tablePath` | `version` (full scan), `fromVersion`/`toVersion` (CDC) |
+| 34 | [InfluxDB](#influxdb-34) | `query` | none |
+| 35 | [DuckDB](#duckdb-35) | `query` | none |
+| 36 | [InfluxDB 2.x](#influxdb-2x-36) | `query` (Flux) | none |
+| 37 | [InfluxDB 3.x](#influxdb-3x-37) | `query` | `language` (`sql` default, or `influxql`) |
 
 ## Reading: the source hook
 
-A pipeline says what to read with a Go hook in `props.hooks.sourceQuery`, run by an interpreter (standard library, the engine's `models` package and the driver packages listed under [auxiliary connections](#using-an-auxiliary-connection-in-a-hook) are available). The hook returns the connector's read options. Its entry function and types are those of the connector's own bridge method, so a hook written for a legacy flow runs unchanged. It is required: a pipeline without one is rejected with `SH001`. Every field of every options type, with the source's own comments, is in [models.md](models.md).
+A pipeline says what to read with a Go method on its source connector entity's `IUseConnector` — compiled normally (standard library, the engine's `models` package and the driver packages listed under [auxiliary connections](#using-an-auxiliary-connection-in-a-hook) are available), not run by an interpreter. The method returns the connector's read options. Its name and types are those of the connector's own bridge interface, listed below. It is required: a pipeline's source connector entity must implement the method its capture mode needs. Every field of every options type, with the source's own comments, is in [models.md](models.md).
 
 ```go
-package hook
+package client_connector_1_iso_entity_101
 
 import "etlfunnel/execution/models"
 
-func GenerateQuery(p *models.PostgresSourceQuery) (*models.PostgresSourceQueryOptions, error) {
+type IUseConnector struct{}
+
+func (d *IUseConnector) GenerateQuery(p *models.PostgresSourceQuery) (*models.PostgresSourceQueryOptions, error) {
 	return &models.PostgresSourceQueryOptions{Query: "SELECT id, name FROM orders ORDER BY id"}, nil
 }
 ```
@@ -82,6 +92,14 @@ func GenerateQuery(p *models.PostgresSourceQuery) (*models.PostgresSourceQueryOp
 | 28 | Raw File | `GenerateScan` | `*models.RawFileSourceScan` | `*models.RawFileSourceScanOptions` | `Files`, `StartAfterPart` |
 | 29 | ADLS | `GeneratePrefixScan` | `*models.ADLSSourcePrefixScan` | `*models.ADLSSourcePrefixOptions` | `Container`, `Prefix`, `MaxResults` |
 | 30 | Synapse | `GenerateQuery` | `*models.SynapseSourceQuery` | `*models.SynapseSourceQueryOptions` | `Query` |
+| 32 | Iceberg | `GenerateQuery` (full scan), `GenerateCDC` (CDC) | `*models.IcebergSourceScan` / `*models.IcebergSourceCDC` | `*models.IcebergSourceScanOptions` / `*models.IcebergSourceCDCOptions` | `Table`, `SnapshotID` / `Table`, `FromSnapshotID`, `ToSnapshotID` |
+| 33 | Delta Lake | `GenerateQuery` (full scan), `GenerateCDC` (CDC) | `*models.DeltaSourceScan` / `*models.DeltaSourceCDC` | `*models.DeltaSourceScanOptions` / `*models.DeltaSourceCDCOptions` | `TablePath`, `Version` / `TablePath`, `FromVersion`, `ToVersion` |
+| 34 | InfluxDB | `GenerateQuery` | `*models.InfluxSourceQuery` | `*models.InfluxSourceQueryOptions` | `Query` (InfluxQL) |
+| 35 | DuckDB | `GenerateQuery` | `*models.DuckDBSourceQuery` | `*models.DuckDBSourceQueryOptions` | `Query` (SQL) |
+| 36 | InfluxDB 2.x | `GenerateQuery` | `*models.InfluxDB2SourceQuery` | `*models.InfluxDB2SourceQueryOptions` | `Query` (Flux) |
+| 37 | InfluxDB 3.x | `GenerateQuery` | `*models.InfluxDB3SourceQuery` | `*models.InfluxDB3SourceQueryOptions` | `Query`, `Language` (SQL or InfluxQL) |
+
+Rows 32–37 confirmed against `core/coreinterface/{iceberg,delta,influxdb2,influxdb3,duckdb}_bridge.go`: note the full-scan method on Iceberg and Delta is `GenerateQuery`, not `GenerateScan`, even though its parameter type is named `...SourceScan` — the type name and the method name don't match for these two.
 
 **Reading the rest of this page.** Each section below describes the read parameters under their old names (`query`, `keyPatterns`, `topics`, ...). A parameter is the field of the same name with a capital letter (`keyPatterns` is `KeyPatterns`), with these exceptions: `keys` is `SpecificKeyList`, `groupId` is `GroupID`, `documentId` is `DocumentID`, `cql` is `CQL`, and for MongoDB `collection`, `filter`, `sort`, `projection` and `limit` are the keys of the `find` command in `CommandDoc`. Text values become the models' constants: `ack` is `models.RabbitMQAckNone`, `AfterCommit` or `Auto`; `queryType` is `models.ElasticQueryTypeSearch`, `Scroll`, `Get`, `MGet` or `SQL`; `responseType` is `models.ElasticResponseTypeHits` or `Aggregations`; `scrollTimeout` is a `time.Duration`.
 
@@ -103,7 +121,7 @@ The rows keep the shapes documented in each section, because the engine supplies
 ## Rules that apply to every connector
 
 - **Config fields marked required are not validated by `register` or at submit time.** They are what the connection needs. A missing or misspelled one surfaces as a connection error from the driver when a run starts (for example a PostgreSQL config without `port` fails with `invalid port (outside range)`).
-- **A hook that does not compile, has no entry function of the right name or signature, or panics fails its pipeline** with an `error` event whose message names the hook (`failed to load source hook`) and a `detail` giving the compile error or the signature found. The hook is Go, so a wrong field type is a compile error, not a silently ignored value.
+- **A hook that does not compile, or has no method of the right name or signature on `IUseConnector`, fails at build time** — hooks are compiled into the generated project before a run starts, so this never shows up as a running pipeline's error event; see [client-folder.md](../../etlfunnel-hooks/references/client-folder.md) in `etlfunnel-hooks`. A hook that panics at run time does fail its pipeline. The hook is Go, so a wrong field type is a compile error, not a silently ignored value.
 - **Options that miss something the read needs** fail the pipeline with `EF-E101` "source producer failed to produce records" (plus the connector's own error) and a `detail` such as `sourceQuery hook: GenerateQuery returned options without Query`. The checked fields are `Query` (the SQL types), `CQL`, `Index`, `Collection` (Qdrant), `CommandDoc`, `KeyPatterns` or `SpecificKeyList`, `Topics`, `QueueName`, and `Files` (also `Fields` for fixed-width). A hook that returns `nil` options fails the same way (`returned no options`).
 - Field names are the Go names in the table above and are case-sensitive; the lower-case names used in the sections below (`query`, `topics`, ...) are the same parameters.
 - **Each read is finite when the hook asks for it.** Kafka and RabbitMQ read what is there and stop only if the hook sets `DrainToEnd` or `DrainToEmpty`; see [Reading: the source hook](#reading-the-source-hook) and their sections.
@@ -1548,11 +1566,74 @@ Verified against a live InfluxDB 1.8 container on 2026-12-10: seeded reads (incl
 
 ---
 
+## DuckDB (35)
+
+An in-process embedded engine, not a client-server database — "physical addressing" here means picking where the database file/catalog lives, not a host/port pair. Added 2026-12 (confirmed merged to `main` in `etlfunnel-execution`); **not yet live-verified against a running build** — the fields and signatures below come from `models/connection_model.go` and `models/datawarehouse_model.go` directly, and the per-connector behavioral notes the rest of this page gives (bounded reads, row-shape quirks, error codes) have not been written up yet for this one.
+
+**Config**
+
+| Field | Required | Meaning |
+|---|---|---|
+| `mode` | yes | `memory`, `file`, or `motherduck`. |
+| `filePath` | when `mode: file` | Path to the database file. |
+| `motherDuckDatabase`, `motherDuckToken` | when `mode: motherduck` | MotherDuck cloud database name and auth token. |
+| `s3Region`, `s3AccessKeyID`, `s3SecretAccessKey`, `s3RoleARN`, `s3Endpoint`, `s3UseInstanceRole` | no | Configures DuckDB's bundled `httpfs` extension so SQL text can reference `s3://` Parquet/CSV URLs directly — storage auth for a second physical service DuckDB reads over the network, not the database connection itself. |
+
+**Capture methods.** `1` By Query (`hooks.sourceQuery`, `GenerateQuery(p *models.DuckDBSourceQuery) (*models.DuckDBSourceQueryOptions, error)` returning `{Query string}` — a plain SQL string) and a user-defined `FetchRecords(p *models.DuckDBSourceFetch) <-chan *models.Record`.
+
+**Destination.** `destinationQuery` returns `[]*models.DuckDBDestQueryPayload{Query, Value}` (parameterized SQL, the same shape as the other SQL destinations); `destinationOptions` returns `models.DuckDBDestOptions{}` (empty — no destination-level tuning).
+
+No DuckDB-specific error code found in `EF_CODES.md`; a read or write failure likely surfaces as the generic source/destination error code every connector can raise.
+
+---
+
+## InfluxDB 2.x (36)
+
+A different connector from InfluxDB 1.x (34), not a mode on it — 2.x changed auth (API token instead of username/password), addressing (organization + bucket instead of database + retention policy) and query language (Flux, not InfluxQL) enough that the official client libraries don't overlap. Added 2026-12 (confirmed merged to `main`); **not yet live-verified** — see the DuckDB note above, which applies here too.
+
+**Config**
+
+| Field | Required | Meaning |
+|---|---|---|
+| `host`, `port` | yes | InfluxDB 2.x server address. |
+| `token` | yes | API token (no username/password auth in 2.x). |
+| `org` | yes | The organization — the coarse namespace needed to construct any read/write handle. Not the bucket: that's per-record (destination) or per-query (source). |
+| `useTLS` | no | Connect over HTTPS instead of HTTP. |
+
+**Capture methods.** `1` By Query (`GenerateQuery(p *models.InfluxDB2SourceQuery) (*models.InfluxDB2SourceQueryOptions, error)` returning `{Query string}` — Flux text, the 2.x client's native query interface, not InfluxQL) and a user-defined `FetchRecords(p *models.InfluxDB2SourceFetch) <-chan *models.Record`.
+
+**Destination.** `destinationQuery` returns `[]*models.InfluxDB2DestQueryPayload{Bucket, Measurement, Tags, Fields, Timestamp}` — `Bucket` is the per-record logical target, since a 2.x write handle is scoped to one bucket (the same shape MongoDB's per-record `Collection` already has). `destinationOptions` returns `models.InfluxDB2DestOptions{Precision time.Duration}` — fixed once for the whole flush, since the 2.x client sets write precision at client construction, not per point.
+
+No InfluxDB-2.x-specific error code found in `EF_CODES.md`.
+
+---
+
+## InfluxDB 3.x (37)
+
+A full engine rewrite from both 1.x and 2.x — IOx, Arrow/Parquet-backed, queried over Arrow Flight RPC rather than plain HTTP. Auth is token-based like 2.x, but addressing goes back to **database + table** (closer to 1.x's naming than 2.x's org/bucket). Query language is SQL (or InfluxQL again) over Arrow Flight; Flux is not supported. Added 2026-12 (confirmed merged to `main`); **not yet live-verified** — see the DuckDB note above.
+
+**Config**
+
+| Field | Required | Meaning |
+|---|---|---|
+| `host`, `port` | yes | InfluxDB 3.x server address. |
+| `token` | yes | API token. |
+| `database` | yes | The coarse namespace needed to construct a handle at all (3.x's rename of 1.x's `database`). The per-record logical target is `Table` (destination) or named in the query text (source). |
+| `useTLS` | no | Connect over HTTPS instead of HTTP. |
+
+**Capture methods.** `1` By Query (`GenerateQuery(p *models.InfluxDB3SourceQuery) (*models.InfluxDB3SourceQueryOptions, error)` returning `{Query string, Language InfluxDB3QueryLanguage}` — `Language` is `"sql"` (the default if empty) or `"influxql"`, a call parameter the v3 client's query method takes, not row data) and a user-defined `FetchRecords(p *models.InfluxDB3SourceFetch) <-chan *models.Record`.
+
+**Destination.** `destinationQuery` returns `[]*models.InfluxDB3DestQueryPayload{Table, Tags, Fields, Timestamp}`. `destinationOptions` returns `models.InfluxDB3DestOptions{NoSync bool}` — trades persistence confirmation for write speed (self-managed Core/Enterprise only), one flat run-fixed knob.
+
+No InfluxDB-3.x-specific error code found in `EF_CODES.md`.
+
+---
+
 ## Writing: destinations
 
-A flow writes into a registered connection instead of streaming rows when it sets `destination` (see [concepts.md](concepts.md#destination-optional)). **Every one of the 34 connector types can be a destination.** A destination is registered exactly like a source: same `register` request, same config fields. The connection names the server (or the folder, for file types); what to write and where is yours to say in the hook.
+A flow writes into a registered connection instead of streaming rows when it sets `destination` (see [concepts.md](concepts.md#destination-optional)). **Every one of the 36 connector types can be a destination** (type IDs 1–23 and 25–37; 24 is an unused gap in the enum — confirmed against `luenum/db_enum.go` in the studio repo, December 2026). A destination is registered exactly like a source: same `register` request, same config fields. The connection names the server (or the folder, for file types); what to write and where is yours to say in the hook.
 
-**Hooks.** Go source in the pipeline's `props.hooks`, with a `package` clause, run by an interpreter (standard library plus the engine's `models` package; `time` and `fmt` are the usual imports). Each destination has the same two entry functions, with `<Name>` taken from the table below:
+**Hooks.** Go methods on the destination connector entity's `IUseConnector` (standard library plus the engine's `models` package; `time` and `fmt` are the usual imports), compiled normally — see the note above [Reading: the source hook](#reading-the-source-hook). Each destination has the same two methods, with `<Name>` taken from the table below:
 
 | Prop | Required | Entry function |
 |---|---|---|
